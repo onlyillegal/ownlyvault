@@ -1258,7 +1258,7 @@ class MainActivity : FragmentActivity() {
                                             ).fold(
                                                 onSuccess = { (code, count) ->
                                                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                    cm?.setPrimaryClip(ClipData.newPlainText("ReelVault Backup", code))
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("OwnlyVault Backup", code))
                                                     showToast("Backup code copied ($count items, incl. saved cookies — store privately)")
                                                 },
                                                 onFailure = { err ->

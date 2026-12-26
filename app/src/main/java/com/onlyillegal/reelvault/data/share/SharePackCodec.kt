@@ -91,12 +91,12 @@ object SharePackCodec {
 
     fun copyAndShare(context: Context, code: String, count: Int) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("ReelVault Pack", code))
+        cm?.setPrimaryClip(ClipData.newPlainText("OwnlyVault Pack", code))
 
         val label = if (count == 1) "1 item" else "$count items"
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "ReelVault Pack ($label)")
+            putExtra(Intent.EXTRA_SUBJECT, "OwnlyVault Pack ($label)")
             putExtra(Intent.EXTRA_TEXT, code)
         }
         val chooser = Intent.createChooser(shareIntent, "Share Pack Code ($label)").apply {

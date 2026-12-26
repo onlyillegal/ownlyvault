@@ -129,12 +129,19 @@ class YtDlpVideoExtractor(
 
                 val masterCookieSnapshot = validCookies?.let { runCatching { it.readText() }.getOrNull() }
                 var lastAudioErr: Throwable? = null
-                val audioStrategies = listOf(true, false) // true = convert to m4a, false = keep original container
-                for ((idx, convertToM4a) in audioStrategies.withIndex()) {
+                val audioPlans = buildYtDlpAudioAttempts(
+                    url,
+                    hasCookies = masterCookieSnapshot != null || !cleanCookieOverride.isNullOrBlank()
+                )
+                for ((idx, plan) in audioPlans.withIndex()) {
                     jobDir.listFiles()?.forEach { it.deleteRecursively() }
-                    logBuilder.appendLine("\n[Audio Attempt ${idx + 1}/${audioStrategies.size}] convertToM4a=$convertToM4a")
+                    logBuilder.appendLine(
+                        "\n[Audio Attempt ${idx + 1}/${audioPlans.size}] m4a=${plan.convertToM4a} cookies=${plan.useCookies} args=${plan.extraArgs}"
+                    )
 
-                    val tempCookieCopy = if (UrlUtils.isRedditUrl(url)) {
+                    val tempCookieCopy = if (!plan.useCookies) {
+                        null
+                    } else if (UrlUtils.isRedditUrl(url)) {
                         File(jobDir, "cookies_copy_${taskId}.txt").apply {
                             writeText(RedditFallbackHelpers.ensureOver18InNetscapeCookies(masterCookieSnapshot))
                         }
@@ -151,10 +158,11 @@ class YtDlpVideoExtractor(
                             jobDir = jobDir,
                             platform = platform,
                             cookiesFile = tempCookieCopy,
+                            extraArgs = plan.extraArgs,
                             referer = referer,
                             userAgent = userAgent,
-                            cookieHeader = if (tempCookieCopy == null) cleanCookieOverride else null,
-                            convertToM4a = convertToM4a,
+                            cookieHeader = if (plan.useCookies && tempCookieCopy == null) cleanCookieOverride else null,
+                            convertToM4a = plan.convertToM4a,
                             onProgress = onProgress,
                             logBuilder = logBuilder
                         )
@@ -200,19 +208,22 @@ class YtDlpVideoExtractor(
             onProgress(0f, 0L, "Extracting")
             logBuilder.appendLine("yt-dlp version: ${currentVersion() ?: "unknown"}")
 
-            val attempts = buildYtDlpAttempts(url)
-            var lastError: Throwable? = null
-
             val masterCookieSnapshot = validCookies?.let { runCatching { it.readText() }.getOrNull() }
+            val attempts = buildYtDlpAttempts(url, hasCookies = masterCookieSnapshot != null || !cleanCookieOverride.isNullOrBlank())
+            var lastError: Throwable? = null
             var noVideoFormatsDetected = false
 
-            for ((idx, extraArgs) in attempts.withIndex()) {
+            for ((idx, plan) in attempts.withIndex()) {
                 // Clean any partial debris from previous failed attempt
                 jobDir.listFiles()?.forEach { it.deleteRecursively() }
-                logBuilder.appendLine("\n[Attempt ${idx + 1}/${attempts.size}] extraArgs=$extraArgs")
+                logBuilder.appendLine(
+                    "\n[Attempt ${idx + 1}/${attempts.size}] cookies=${plan.useCookies} faststart=${plan.useFaststart} extraArgs=${plan.extraArgs}"
+                )
 
                 // NEVER pass master cookies.txt directly to yt-dlp (prevents session cookie corruption)
-                val tempCookieCopy = if (UrlUtils.isRedditUrl(url)) {
+                val tempCookieCopy = if (!plan.useCookies) {
+                    null
+                } else if (UrlUtils.isRedditUrl(url)) {
                     File(jobDir, "cookies_copy_${taskId}.txt").apply {
                         writeText(RedditFallbackHelpers.ensureOver18InNetscapeCookies(masterCookieSnapshot))
                     }
@@ -229,10 +240,11 @@ class YtDlpVideoExtractor(
                         jobDir = jobDir,
                         platform = platform,
                         cookiesFile = tempCookieCopy,
-                        extraArgs = extraArgs,
+                        extraArgs = plan.extraArgs,
+                        useFaststart = plan.useFaststart,
                         referer = referer,
                         userAgent = userAgent,
-                        cookieHeader = cleanCookieOverride,
+                        cookieHeader = if (plan.useCookies) cleanCookieOverride else null,
                         onProgress = onProgress,
                         logBuilder = logBuilder
                     )
@@ -323,24 +335,102 @@ class YtDlpVideoExtractor(
         }
     }
 
-    private fun buildYtDlpAttempts(url: String): List<List<Pair<String, String?>>> {
+    private data class YtDlpAttemptPlan(
+        val extraArgs: List<Pair<String, String?>>,
+        val useCookies: Boolean = true,
+        val useFaststart: Boolean = true
+    )
+
+    private data class YtDlpAudioAttemptPlan(
+        val convertToM4a: Boolean,
+        val useCookies: Boolean,
+        val extraArgs: List<Pair<String, String?>> = emptyList()
+    )
+
+    private fun buildYtDlpAudioAttempts(url: String, hasCookies: Boolean): List<YtDlpAudioAttemptPlan> {
+        return if (UrlUtils.isYouTubeUrl(url)) {
+            buildList {
+                if (hasCookies) {
+                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = true))
+                    add(
+                        YtDlpAudioAttemptPlan(
+                            convertToM4a = true,
+                            useCookies = true,
+                            extraArgs = listOf("--extractor-args" to "youtube:player_client=android,ios,mweb")
+                        )
+                    )
+                }
+                add(
+                    YtDlpAudioAttemptPlan(
+                        convertToM4a = true,
+                        useCookies = false,
+                        extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded")
+                    )
+                )
+                add(
+                    YtDlpAudioAttemptPlan(
+                        convertToM4a = false,
+                        useCookies = false,
+                        extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded")
+                    )
+                )
+            }
+        } else {
+            buildList {
+                add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = hasCookies))
+                add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = hasCookies))
+                if (hasCookies) {
+                    add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = false))
+                }
+            }
+        }
+    }
+
+    private fun buildYtDlpAttempts(url: String, hasCookies: Boolean): List<YtDlpAttemptPlan> {
         return when {
-            UrlUtils.isYouTubeUrl(url) -> listOf(
-                emptyList(),
-                listOf("--extractor-args" to "youtube:player_client=tv,web_embedded"),
-                listOf("--extractor-args" to "youtube:player_client=android,web")
-            )
+            UrlUtils.isYouTubeUrl(url) -> buildList {
+                if (hasCookies) {
+                    add(YtDlpAttemptPlan(emptyList(), useCookies = true, useFaststart = true))
+                    add(
+                        YtDlpAttemptPlan(
+                            extraArgs = listOf("--extractor-args" to "youtube:player_client=android,ios,mweb"),
+                            useCookies = true,
+                            useFaststart = false
+                        )
+                    )
+                }
+                // Retry without cookies so stale/flagged cookies never block public YouTube videos
+                add(
+                    YtDlpAttemptPlan(
+                        extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded"),
+                        useCookies = false,
+                        useFaststart = false
+                    )
+                )
+            }
             UrlUtils.isInstagramUrl(url) -> listOf(
-                listOf("--user-agent" to browserUserAgent),
-                listOf(
-                    "--user-agent" to "Instagram 312.0.0.34.111 Android (33/13; 420dpi; 1080x2400; Google/google; Pixel 7; panther; panther; en_US; 552503421)"
+                YtDlpAttemptPlan(listOf("--user-agent" to browserUserAgent), useCookies = true, useFaststart = true),
+                YtDlpAttemptPlan(
+                    listOf(
+                        "--user-agent" to "Instagram 312.0.0.34.111 Android (33/13; 420dpi; 1080x2400; Google/google; Pixel 7; panther; panther; en_US; 552503421)"
+                    ),
+                    useCookies = true,
+                    useFaststart = false
                 )
             )
             UrlUtils.isRedditUrl(url) -> listOf(
-                listOf("--user-agent" to browserUserAgent),
-                emptyList()
+                YtDlpAttemptPlan(listOf("--user-agent" to browserUserAgent), useCookies = true, useFaststart = true),
+                YtDlpAttemptPlan(emptyList(), useCookies = true, useFaststart = false)
             )
-            else -> listOf(emptyList())
+            else -> buildList {
+                add(YtDlpAttemptPlan(emptyList(), useCookies = hasCookies, useFaststart = true))
+                // Retry without faststart Merger postprocessor args in case ffmpeg isn't merging
+                add(YtDlpAttemptPlan(emptyList(), useCookies = hasCookies, useFaststart = false))
+                if (hasCookies) {
+                    // Retry without cookies in case stale cookies trigger a block on public sites
+                    add(YtDlpAttemptPlan(emptyList(), useCookies = false, useFaststart = false))
+                }
+            }
         }
     }
 
@@ -351,6 +441,7 @@ class YtDlpVideoExtractor(
         platform: String,
         cookiesFile: File?,
         extraArgs: List<Pair<String, String?>>,
+        useFaststart: Boolean = true,
         referer: String? = null,
         userAgent: String? = null,
         cookieHeader: String? = null,
@@ -362,7 +453,9 @@ class YtDlpVideoExtractor(
             // Strictly highest original video + audio streams (no compression or downscaling)
             addOption("-f", "bestvideo+bestaudio/best")
             addOption("--merge-output-format", "mp4")
-            addOption("--postprocessor-args", "Merger+ffmpeg_o:-movflags +faststart")
+            if (useFaststart) {
+                addOption("--postprocessor-args", "Merger+ffmpeg_o:-movflags +faststart")
+            }
             // Allow Instagram carousels to download all slides; skip playlists on YouTube etc.
             if (!isInstagram) {
                 addOption("--no-playlist")
@@ -2396,6 +2489,7 @@ class YtDlpVideoExtractor(
         jobDir: File,
         platform: String,
         cookiesFile: File?,
+        extraArgs: List<Pair<String, String?>> = emptyList(),
         referer: String?,
         userAgent: String?,
         cookieHeader: String?,
@@ -2428,9 +2522,14 @@ class YtDlpVideoExtractor(
             if (!referer.isNullOrBlank()) {
                 addOption("--referer", referer)
             }
-            addOption("--user-agent", userAgent?.takeIf { it.isNotBlank() } ?: browserUserAgent)
+            if (extraArgs.none { it.first == "--user-agent" }) {
+                addOption("--user-agent", userAgent?.takeIf { it.isNotBlank() } ?: browserUserAgent)
+            }
             if (!cookieHeader.isNullOrBlank()) {
                 addOption("--add-header", "Cookie: $cookieHeader")
+            }
+            extraArgs.forEach { (k, v) ->
+                if (v != null) addOption(k, v) else addOption(k)
             }
         }
 
@@ -2707,18 +2806,32 @@ class YtDlpVideoExtractor(
 
     private fun buildFriendlyErrorSummary(platform: String, raw: String?, hasCookies: Boolean): String {
         val msg = raw.orEmpty()
+        val errorLine = msg.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+            ?: msg.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }
+            .orEmpty()
+        val cleanReason = errorLine
+            .replace(Regex("""^ERROR:\s*\[[^\]]+\]\s*[^:\s]+:\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^ERROR:\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\.?\s*Use --cookies.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\.?\s*See\s+https://github\.com/yt-dlp.*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
         return when {
             msg.contains("Your yt-dlp version", true) || msg.contains("older than", true) ->
                 "yt-dlp outdated — tap Update Extractor (Nightly) in Settings"
+            msg.contains("not a bot", true) ->
+                if (hasCookies) "YouTube bot-check — refresh YouTube cookies or tap Retry"
+                else "YouTube bot-check — sign in via Settings > Cookies and retry"
+            msg.contains("unable to extract yt initial data", true) ->
+                "YouTube page data changed — tap Update Extractor (Nightly) in Settings"
             msg.contains("unable to access the Reddit API", true) || msg.contains("blocked by network security", true) ->
                 "Reddit blocked this request — tap Retry or inspect log"
-            msg.contains("login", true) || msg.contains("cookies", true) || msg.contains("Sign in", true) ->
-                if (hasCookies) "$platform requires private access (fallback exhausted)"
-                else "$platform post unavailable without session (fallback exhausted)"
-            msg.contains("429", true) || msg.contains("rate", true) ->
-                "$platform rate-limited request — try again shortly"
-            else -> raw?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(120)
-                ?: "$platform download failed"
+            msg.contains("429", true) || msg.contains("Too Many Requests", true) ->
+                "$platform rate-limited request (HTTP 429) — try again shortly"
+            cleanReason.isNotBlank() ->
+                "$platform: ${cleanReason.take(120)}"
+            else -> "$platform download failed"
         }
     }
 

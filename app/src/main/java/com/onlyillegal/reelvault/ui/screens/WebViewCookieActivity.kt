@@ -220,7 +220,7 @@ class WebViewCookieActivity : ComponentActivity() {
         cookieManager.flush()
         val lines = LinkedHashSet<String>()
         lines.add("# Netscape HTTP Cookie File")
-        lines.add("# Exported locally by ReelVault")
+        lines.add("# Exported locally by OwnlyVault")
         val expiry = (System.currentTimeMillis() / 1000L) + (365L * 24L * 3600L)
         var cookieCount = 0
 

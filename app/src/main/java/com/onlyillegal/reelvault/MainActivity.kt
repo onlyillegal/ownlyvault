@@ -1,6 +1,9 @@
 package com.onlyillegal.reelvault
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -247,6 +250,7 @@ class MainActivity : FragmentActivity() {
                 var isFullscreen by remember { mutableStateOf(false) }
                 var isLandscapeFullscreen by remember { mutableStateOf(false) }
                 var showInAppBrowser by remember { mutableStateOf(false) }
+                var showBrowserYoutubeMode by remember { mutableStateOf(false) }
 
                 // Locked section gate state
                 var isNsfwUnlocked by remember { mutableStateOf(false) }
@@ -784,7 +788,14 @@ class MainActivity : FragmentActivity() {
                                             onMessage = ::showToast
                                         )
                                     },
-                                    onOpenBrowser = { showInAppBrowser = true },
+                                    onOpenBrowser = {
+                                        showBrowserYoutubeMode = false
+                                        showInAppBrowser = true
+                                    },
+                                    onOpenYouTube = {
+                                        showBrowserYoutubeMode = true
+                                        showInAppBrowser = true
+                                    },
                                     onRetry = { scheduler.retry(it) },
                                     onDismiss = { scheduler.cancel(it) },
                                     onShowMessage = ::showToast,
@@ -1238,6 +1249,45 @@ class MainActivity : FragmentActivity() {
                                     onImportBackup = {
                                         importBackupLauncher.launch(arrayOf("application/json", "text/*"))
                                     },
+                                    onCopyFullBackupCode = {
+                                        scope.launch {
+                                            VaultBackupManager.encodeFullBackupCode(
+                                                reelDao = reelDao,
+                                                playlistDao = playlistDao,
+                                                secureCookieStore = app.secureCookieStore
+                                            ).fold(
+                                                onSuccess = { (code, count) ->
+                                                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("ReelVault Backup", code))
+                                                    showToast("Backup code copied ($count items, incl. saved cookies — store privately)")
+                                                },
+                                                onFailure = { err ->
+                                                    showToast(err.message ?: "Failed to create backup code")
+                                                }
+                                            )
+                                        }
+                                    },
+                                    onRestoreFullBackupCode = { rawCode ->
+                                        scope.launch {
+                                            VaultBackupManager.restoreFromBackupCode(
+                                                rawInput = rawCode,
+                                                reelDao = reelDao,
+                                                playlistDao = playlistDao,
+                                                secureCookieStore = app.secureCookieStore
+                                            ).fold(
+                                                onSuccess = { res ->
+                                                    if (res.cookiesRestored) {
+                                                        hasCookies = app.secureCookieStore.hasCookies()
+                                                        savedCookieDomains = parseSavedCookieDomains(app.secureCookieStore.getCookies())
+                                                    }
+                                                    restoreSummaryResult = res
+                                                },
+                                                onFailure = { err ->
+                                                    showToast(err.message ?: "Invalid backup code")
+                                                }
+                                            )
+                                        }
+                                    },
                                     onVerifyNukePrivate = { onVerified ->
                                         authenticateFingerprintOrCredential(
                                             onSuccess = onVerified,
@@ -1249,10 +1299,36 @@ class MainActivity : FragmentActivity() {
                             }
                         }
 
-                        // Backup restore summary dialog (one-tap queue missing links)
+                        // Render browser BEFORE dock/mini-player so the 5-tab dock floats on top in chromeless YouTube mode
+                        if (showInAppBrowser) {
+                            InAppBrowserScreen(
+                                initialUrl = if (showBrowserYoutubeMode) "https://m.youtube.com" else "https://www.google.com",
+                                youtubeAppMode = showBrowserYoutubeMode,
+                                onClose = {
+                                    showInAppBrowser = false
+                                    showBrowserYoutubeMode = false
+                                },
+                                onDownloadStream = { streamUrl, category, referer, userAgent, cookieHeader, exportToGalleryOnly ->
+                                    scheduler.enqueue(
+                                        rawUrl = streamUrl,
+                                        category = category,
+                                        referer = referer,
+                                        userAgent = userAgent,
+                                        cookieHeader = cookieHeader,
+                                        exportToGalleryOnly = exportToGalleryOnly,
+                                        onMessage = ::showToast
+                                    )
+                                }
+                            )
+                        }
+
+                        // Backup restore summary dialog (one-tap queue missing links into exact original category)
                         restoreSummaryResult?.let { res ->
                             val missingCount = res.missingItems.size
                             val summaryLines = buildString {
+                                if (res.cookiesRestored) {
+                                    append("Saved cookies restored\n")
+                                }
                                 append("Updated existing: ${res.updatedExisting}\n")
                                 append("Skipped unchanged: ${res.skippedDuplicates}\n")
                                 append("Playlists merged: ${res.playlistsMerged}\n")
@@ -1284,8 +1360,9 @@ class MainActivity : FragmentActivity() {
                         }
 
                         // Persistent Mini-Player Bar + Floating 5-icon Liquid Glass Dock
+                        val browserHidesDock = showInAppBrowser && !showBrowserYoutubeMode
                         val showDockAndMiniPlayer =
-                            !isFullscreen && !isLandscapeFullscreen && !inWatchVideo && !showInAppBrowser && !showNowPlaying
+                            !isFullscreen && !isLandscapeFullscreen && !inWatchVideo && !browserHidesDock && !showNowPlaying
                         AnimatedVisibility(
                             visible = showDockAndMiniPlayer,
                             enter = fadeIn(),
@@ -1296,7 +1373,7 @@ class MainActivity : FragmentActivity() {
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (activeTab == VaultTab.MUSIC) {
+                                if (activeTab == VaultTab.MUSIC && !showInAppBrowser) {
                                     currentMusicTrack?.let { track ->
                                         MusicMiniPlayerBar(
                                             track = track,
@@ -1314,6 +1391,8 @@ class MainActivity : FragmentActivity() {
                                     onSelectTab = { tab ->
                                         isFullscreen = false
                                         isLandscapeFullscreen = false
+                                        showInAppBrowser = false
+                                        showBrowserYoutubeMode = false
                                         when (tab) {
                                             VaultTab.SFW -> {
                                                 activeTab = VaultTab.SFW
@@ -1334,23 +1413,6 @@ class MainActivity : FragmentActivity() {
                                     }
                                 )
                             }
-                        }
-
-                        if (showInAppBrowser) {
-                            InAppBrowserScreen(
-                                onClose = { showInAppBrowser = false },
-                                onDownloadStream = { streamUrl, category, referer, userAgent, cookieHeader, exportToGalleryOnly ->
-                                    scheduler.enqueue(
-                                        rawUrl = streamUrl,
-                                        category = category,
-                                        referer = referer,
-                                        userAgent = userAgent,
-                                        cookieHeader = cookieHeader,
-                                        exportToGalleryOnly = exportToGalleryOnly,
-                                        onMessage = ::showToast
-                                    )
-                                }
-                            )
                         }
 
                         LaunchedEffect(currentMusicTrack) {

@@ -3,10 +3,13 @@ package com.onlyillegal.reelvault.ui.screens
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -15,6 +18,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -46,14 +50,25 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,12 +78,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,10 +108,12 @@ import com.onlyillegal.reelvault.ui.components.FormatUtils
 import com.onlyillegal.reelvault.ui.components.LiquidGlassSurface
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val MAX_DETECTED_STREAMS = 30
@@ -499,25 +519,44 @@ private const val MEDIA_SCAN_JS = """
 
     if (!window.__rvClipboardHooked) {
       window.__rvClipboardHooked = true;
+      function notifyCopied(raw) {
+        try {
+          if (raw && window.ReelVaultGrabber) {
+            var str = String(raw);
+            setTimeout(function() {
+              try {
+                if (window.ReelVaultGrabber) {
+                  window.ReelVaultGrabber.reportCopiedUrl(str);
+                }
+              } catch (e2) {}
+            }, 0);
+          }
+        } catch (e) {}
+      }
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         var origWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
         navigator.clipboard.writeText = function(text) {
+          notifyCopied(text);
           try {
-            if (text && window.ReelVaultGrabber) {
-              window.ReelVaultGrabber.reportCopiedUrl(String(text));
+            var ret = origWrite(text);
+            if (ret && typeof ret.then === 'function') {
+              return ret.catch(function() { return undefined; });
             }
           } catch (e) {}
-          return origWrite(text);
+          return Promise.resolve();
         };
       }
       if (typeof document.execCommand === 'function') {
         var origExec = document.execCommand.bind(document);
         document.execCommand = function(cmd) {
-          var res = origExec.apply(document, arguments);
+          var res = false;
           try {
-            if (String(cmd).toLowerCase() === 'copy' && window.ReelVaultGrabber) {
+            res = origExec.apply(document, arguments);
+          } catch (e) {}
+          try {
+            if (String(cmd).toLowerCase() === 'copy') {
               var sel = window.getSelection ? String(window.getSelection()) : '';
-              if (sel) window.ReelVaultGrabber.reportCopiedUrl(sel);
+              if (sel) notifyCopied(sel);
             }
           } catch (e) {}
           return res;
@@ -541,18 +580,102 @@ private const val MEDIA_SCAN_JS = """
 })();
 """
 
+private const val DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+private const val BROWSER_PREFS = "reelvault_browser_prefs"
+private const val KEY_BOOKMARKS = "bookmarks_json"
+private const val KEY_HISTORY = "history_json"
+private const val MAX_HISTORY_ITEMS = 100
+private const val MAX_BOOKMARKS_ITEMS = 100
+private const val COPY_COOLDOWN_MS = 1000L
+
+private data class BrowserEntry(
+    val url: String,
+    val title: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+private object BrowserStorage {
+    fun loadBookmarks(context: Context): List<BrowserEntry> = loadList(context, KEY_BOOKMARKS)
+    fun loadHistory(context: Context): List<BrowserEntry> = loadList(context, KEY_HISTORY)
+
+    fun saveBookmarks(context: Context, items: List<BrowserEntry>) {
+        saveList(context, KEY_BOOKMARKS, items.take(MAX_BOOKMARKS_ITEMS))
+    }
+
+    fun saveHistory(context: Context, items: List<BrowserEntry>) {
+        saveList(context, KEY_HISTORY, items.take(MAX_HISTORY_ITEMS))
+    }
+
+    private fun loadList(context: Context, key: String): List<BrowserEntry> {
+        val prefs = context.getSharedPreferences(BROWSER_PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(key, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val u = obj.optString("u").trim()
+                    if (u.isNotBlank()) {
+                        add(
+                            BrowserEntry(
+                                url = u,
+                                title = obj.optString("t").ifBlank { u },
+                                timestamp = obj.optLong("ts", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveList(context: Context, key: String, items: List<BrowserEntry>) {
+        val arr = JSONArray()
+        items.forEach { entry ->
+            arr.put(
+                JSONObject()
+                    .put("u", entry.url)
+                    .put("t", entry.title.take(120))
+                    .put("ts", entry.timestamp)
+            )
+        }
+        context.getSharedPreferences(BROWSER_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(key, arr.toString())
+            .apply()
+    }
+}
+
+private class BrowserTabState(
+    val id: String = UUID.randomUUID().toString(),
+    initialUrl: String
+) {
+    var url by mutableStateOf(initialUrl)
+    var title by mutableStateOf(initialUrl)
+    var desktopMode by mutableStateOf(false)
+    var defaultUserAgent by mutableStateOf<String?>(null)
+    var loadProgress by mutableIntStateOf(0)
+    var canGoBack by mutableStateOf(false)
+    var canGoForward by mutableStateOf(false)
+    val detectedStreams: SnapshotStateList<DetectedStream> = mutableStateListOf()
+    var webView: WebView? = null
+}
+
 /**
- * Minimal dark AMOLED In-App Browser with:
+ * Multi-tab dark AMOLED In-App Browser with:
+ * - Preserved per-tab WebView state (scroll/playback/history) + tab switcher sheet
+ * - Bookmarks & recent History persisted locally, Desktop-site toggle, Home, Reload/Stop, Open in external browser
  * - Strengthened host, path, redirect, popunder, and CSS/overlay adblocker (ON by default)
- * - Copy-Link-to-Save prompt (ClipboardManager listener + JS clipboard hooks + top bar Share button)
- * - YouTube SPA/page detection pinning current video as #1 ("Main Video")
- * - Runtime <video>-scored media sniffing with concise hints (Playing · 1080p · 4:12)
+ * - Freeze-free Copy-Link-to-Save prompt (async JS clipboard hooks + 1s dedupe cooldown)
+ * - Optional chromeless YouTube app mode (youtubeAppMode = true) keeping the bottom dock visible
  */
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InAppBrowserScreen(
     initialUrl: String = DEFAULT_START_URL,
+    youtubeAppMode: Boolean = false,
     onClose: () -> Unit,
     onDownloadStream: (
         streamUrl: String,
@@ -572,56 +695,72 @@ fun InAppBrowserScreen(
     var adblockEnabled by remember { mutableStateOf(true) }
     val adblockEnabledRef = remember { AtomicBoolean(true) }
 
-    var urlInput by remember { mutableStateOf(initialUrl) }
-    var currentPageUrl by remember { mutableStateOf(initialUrl) }
-    var loadProgress by remember { mutableIntStateOf(0) }
-    var canGoBack by remember { mutableStateOf(false) }
-    var canGoForward by remember { mutableStateOf(false) }
+    val tabs = remember { mutableStateListOf(BrowserTabState(initialUrl = initialUrl)) }
+    var activeTabId by remember { mutableStateOf(tabs.first().id) }
+    val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
+    var urlInput by remember(activeTab.id) { mutableStateOf(activeTab.url) }
     var showStreamsSheet by remember { mutableStateOf(false) }
     var showExtraStreams by remember { mutableStateOf(false) }
+    var showTabsSheet by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showLibrarySheet by remember { mutableStateOf(false) }
+    var libraryShowHistory by remember { mutableStateOf(false) }
+
     var copyPromptUrl by remember { mutableStateOf<String?>(null) }
     var lastPromptedUrl by remember { mutableStateOf<String?>(null) }
+    var lastPromptTimeMs by remember { mutableLongStateOf(0L) }
+
+    val bookmarks = remember(context) {
+        mutableStateListOf<BrowserEntry>().apply { addAll(BrowserStorage.loadBookmarks(context)) }
+    }
+    val history = remember(context) {
+        mutableStateListOf<BrowserEntry>().apply { addAll(BrowserStorage.loadHistory(context)) }
+    }
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val currentPageUrl = activeTab.url
+    val detectedStreams = activeTab.detectedStreams
+    val isCurrentBookmarked = bookmarks.any { it.url.equals(activeTab.url, ignoreCase = true) }
 
-    val detectedStreams = remember { mutableStateListOf<DetectedStream>() }
-
-    fun sortAndCapStreams() {
-        detectedStreams.sortByDescending { it.score }
-        while (detectedStreams.size > MAX_DETECTED_STREAMS) {
-            detectedStreams.removeAt(detectedStreams.lastIndex)
+    fun sortAndCapStreams(list: SnapshotStateList<DetectedStream>) {
+        list.sortByDescending { it.score }
+        while (list.size > MAX_DETECTED_STREAMS) {
+            list.removeAt(list.lastIndex)
         }
     }
 
-    fun mergeStream(stream: DetectedStream) {
+    fun mergeStreamForTab(tab: BrowserTabState, stream: DetectedStream) {
         mainHandler.post {
-            val existingIdx = detectedStreams.indexOfFirst { it.cleanUrl == stream.cleanUrl }
+            val list = tab.detectedStreams
+            val existingIdx = list.indexOfFirst { it.cleanUrl == stream.cleanUrl }
             if (existingIdx >= 0) {
-                val prev = detectedStreams[existingIdx]
+                val prev = list[existingIdx]
                 val shouldReplace = when {
                     stream.isYouTubePage && prev.url != stream.url -> true
                     stream.isFromVideoElement && (!prev.isFromVideoElement || stream.score >= prev.score || stream.isPlaying != prev.isPlaying) -> true
                     else -> stream.score > prev.score
                 }
                 if (shouldReplace) {
-                    detectedStreams[existingIdx] = stream
-                    sortAndCapStreams()
+                    list[existingIdx] = stream
+                    sortAndCapStreams(list)
                 }
                 return@post
             }
             if (stream.isYouTubePage) {
-                detectedStreams.removeAll { it.isYouTubePage }
+                list.removeAll { it.isYouTubePage }
             }
-            detectedStreams.add(stream)
-            sortAndCapStreams()
+            list.add(stream)
+            sortAndCapStreams(list)
         }
     }
 
-    fun recordStream(rawUrl: String) {
+    fun recordStreamForTab(tab: BrowserTabState, rawUrl: String) {
         val stream = classifyMediaStream(rawUrl, adblockHosts) ?: return
-        mergeStream(stream)
+        mergeStreamForTab(tab, stream)
     }
 
-    fun recordVideoMeta(rawJson: String) {
+    fun recordVideoMetaForTab(tab: BrowserTabState, rawJson: String) {
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
         if (obj.optBoolean("isMutedLoop", false)) return
         val url = obj.optString("url")
@@ -637,18 +776,276 @@ fun InAppBrowserScreen(
             area = obj.optDouble("area", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 },
             isVisible = obj.optBoolean("visible", false)
         ) ?: return
-        mergeStream(stream)
+        mergeStreamForTab(tab, stream)
+    }
+
+    fun pushHistory(url: String, title: String) {
+        if (!UrlUtils.isValidHttpUrl(url)) return
+        val cleanTitle = title.trim().ifBlank { url }
+        history.removeAll { it.url == url }
+        history.add(0, BrowserEntry(url = url, title = cleanTitle, timestamp = System.currentTimeMillis()))
+        while (history.size > MAX_HISTORY_ITEMS) {
+            history.removeAt(history.lastIndex)
+        }
+        BrowserStorage.saveHistory(context, history.toList())
+    }
+
+    fun toggleBookmark() {
+        val url = activeTab.url.trim()
+        if (!UrlUtils.isValidHttpUrl(url)) return
+        val existingIdx = bookmarks.indexOfFirst { it.url.equals(url, ignoreCase = true) }
+        if (existingIdx >= 0) {
+            bookmarks.removeAt(existingIdx)
+        } else {
+            bookmarks.add(
+                0,
+                BrowserEntry(
+                    url = url,
+                    title = activeTab.title.ifBlank { url },
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+            while (bookmarks.size > MAX_BOOKMARKS_ITEMS) {
+                bookmarks.removeAt(bookmarks.lastIndex)
+            }
+        }
+        BrowserStorage.saveBookmarks(context, bookmarks.toList())
     }
 
     fun maybePromptCopiedUrl(rawText: String?, force: Boolean = false) {
         val url = UrlUtils.extractFirstUrl(rawText) ?: return
         if (!UrlUtils.isValidHttpUrl(url)) return
-        if (!force && url == lastPromptedUrl) return
         mainHandler.post {
+            val now = System.currentTimeMillis()
+            if (!force && url == lastPromptedUrl && (now - lastPromptTimeMs) < COPY_COOLDOWN_MS) {
+                return@post
+            }
             if (!force && url == copyPromptUrl) return@post
             lastPromptedUrl = url
+            lastPromptTimeMs = now
+            keyboard?.hide()
+            webViewRef?.clearFocus()
             copyPromptUrl = url
         }
+    }
+
+    fun destroyTabWebView(tab: BrowserTabState) {
+        runCatching {
+            tab.webView?.let { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.stopLoading()
+                wv.removeJavascriptInterface("ReelVaultGrabber")
+                wv.destroy()
+            }
+        }
+        tab.webView = null
+    }
+
+    fun createWebViewForTab(ctx: Context, tab: BrowserTabState): WebView {
+        return WebView(ctx).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(android.graphics.Color.BLACK)
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                setSupportMultipleWindows(true) // Routed to onCreateWindow -> false to block ad popups
+                javaScriptCanOpenWindowsAutomatically = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                builtInZoomControls = true
+                displayZoomControls = false
+                tab.defaultUserAgent = userAgentString
+                if (tab.desktopMode) {
+                    userAgentString = DESKTOP_USER_AGENT
+                }
+            }
+            addJavascriptInterface(
+                GrabberJsBridge(
+                    onUrlFound = { foundUrl -> recordStreamForTab(tab, foundUrl) },
+                    onVideoMeta = { json -> recordVideoMetaForTab(tab, json) },
+                    onCopiedText = { copied -> maybePromptCopiedUrl(copied, force = false) }
+                ),
+                "ReelVaultGrabber"
+            )
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    mainHandler.post {
+                        tab.loadProgress = newProgress.coerceIn(0, 100)
+                    }
+                }
+
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (!title.isNullOrBlank()) {
+                        mainHandler.post {
+                            tab.title = title
+                        }
+                    }
+                }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?
+                ): Boolean = false
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val reqUri = request?.url ?: return null
+                    val host = reqUri.host
+                    val reqStr = reqUri.toString()
+                    if (adblockEnabledRef.get() &&
+                        (isBlockedAdHost(host, adblockHosts) || isBlockedAdPath(reqStr.lowercase()))
+                    ) {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                    recordStreamForTab(tab, reqStr)
+                    return null
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val reqUri = request?.url ?: return false
+                    val scheme = reqUri.scheme?.lowercase().orEmpty()
+                    if (scheme != "http" && scheme != "https") {
+                        return true // Block intent:// and spam schemes
+                    }
+                    if (adblockEnabledRef.get() && isBlockedAdHost(reqUri.host, adblockHosts)) {
+                        return true // Block redirects to ad/popunder hosts
+                    }
+                    return false
+                }
+
+                override fun doUpdateVisitedHistory(
+                    view: WebView?,
+                    url: String?,
+                    isReload: Boolean
+                ) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    val newUrl = url ?: return
+                    mainHandler.post {
+                        val changedPage = newUrl.substringBefore('#') != tab.url.substringBefore('#')
+                        tab.url = newUrl
+                        if (tab.id == activeTabId) {
+                            urlInput = newUrl
+                        }
+                        tab.canGoBack = view?.canGoBack() == true
+                        tab.canGoForward = view?.canGoForward() == true
+                        if (isYouTubeVideoPageUrl(newUrl)) {
+                            if (changedPage) {
+                                tab.detectedStreams.clear()
+                                if (tab.id == activeTabId) showExtraStreams = false
+                            }
+                            recordStreamForTab(tab, newUrl)
+                        }
+                        view?.evaluateJavascript(MEDIA_SCAN_JS, null)
+                    }
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    val newUrl = url ?: return
+                    mainHandler.post {
+                        tab.url = newUrl
+                        if (tab.id == activeTabId) {
+                            urlInput = newUrl
+                            showExtraStreams = false
+                        }
+                        tab.canGoBack = view?.canGoBack() == true
+                        tab.canGoForward = view?.canGoForward() == true
+                        tab.detectedStreams.clear()
+                        if (isYouTubeVideoPageUrl(newUrl)) {
+                            recordStreamForTab(tab, newUrl)
+                        }
+                    }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    mainHandler.post {
+                        if (!url.isNullOrBlank()) {
+                            tab.url = url
+                            if (tab.id == activeTabId) {
+                                urlInput = url
+                            }
+                            val pageTitle = view?.title?.takeIf { it.isNotBlank() } ?: url
+                            tab.title = pageTitle
+                            pushHistory(url, pageTitle)
+                            if (isYouTubeVideoPageUrl(url)) {
+                                recordStreamForTab(tab, url)
+                            }
+                        }
+                        tab.canGoBack = view?.canGoBack() == true
+                        tab.canGoForward = view?.canGoForward() == true
+                        tab.loadProgress = 100
+                        view?.evaluateJavascript(MEDIA_SCAN_JS, null)
+                    }
+                }
+            }
+            tab.webView = this
+            loadUrl(tab.url)
+        }
+    }
+
+    fun openNewTab(url: String = DEFAULT_START_URL) {
+        val newTab = BrowserTabState(initialUrl = url)
+        tabs.add(newTab)
+        activeTabId = newTab.id
+        urlInput = newTab.url
+        showTabsSheet = false
+    }
+
+    fun closeTab(tab: BrowserTabState) {
+        val idx = tabs.indexOfFirst { it.id == tab.id }
+        if (idx < 0) return
+        destroyTabWebView(tab)
+        tabs.removeAt(idx)
+        if (tabs.isEmpty()) {
+            val replacement = BrowserTabState(initialUrl = DEFAULT_START_URL)
+            tabs.add(replacement)
+            activeTabId = replacement.id
+            urlInput = replacement.url
+        } else if (activeTabId == tab.id) {
+            val next = tabs[idx.coerceAtMost(tabs.lastIndex)]
+            activeTabId = next.id
+            urlInput = next.url
+        }
+    }
+
+    fun navigateToInput() {
+        val target = resolveBrowserInput(urlInput)
+        urlInput = target
+        activeTab.url = target
+        keyboard?.hide()
+        activeTab.webView?.loadUrl(target)
+    }
+
+    fun toggleDesktopMode() {
+        val next = !activeTab.desktopMode
+        activeTab.desktopMode = next
+        activeTab.webView?.let { wv ->
+            wv.settings.userAgentString = if (next) DESKTOP_USER_AGENT else activeTab.defaultUserAgent
+            wv.reload()
+        }
+    }
+
+    LaunchedEffect(activeTab.id) {
+        urlInput = activeTab.url
+        webViewRef = activeTab.webView
     }
 
     // Observe newly copied http(s) URLs while the browser is active
@@ -666,144 +1063,263 @@ fun InAppBrowserScreen(
         }
     }
 
-    fun navigateToInput() {
-        val target = resolveBrowserInput(urlInput)
-        urlInput = target
-        keyboard?.hide()
-        webViewRef?.loadUrl(target)
-    }
-
     BackHandler(enabled = true) {
-        val wv = webViewRef
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
-        } else {
-            onClose()
+        when {
+            copyPromptUrl != null -> copyPromptUrl = null
+            showStreamsSheet -> {
+                showExtraStreams = false
+                showStreamsSheet = false
+            }
+            showTabsSheet -> showTabsSheet = false
+            showLibrarySheet -> showLibrarySheet = false
+            activeTab.webView?.canGoBack() == true -> activeTab.webView?.goBack()
+            else -> onClose()
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching {
-                webViewRef?.let { wv ->
-                    wv.stopLoading()
-                    wv.removeJavascriptInterface("ReelVaultGrabber")
-                    wv.destroy()
-                }
-            }
+            tabs.toList().forEach { destroyTabWebView(it) }
             webViewRef = null
         }
     }
+
+    val isLoading = activeTab.loadProgress in 1..99
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(VaultColors.PitchBlack)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .then(
+                if (youtubeAppMode) Modifier
+                else Modifier.navigationBarsPadding()
+            )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Minimal dark AMOLED browser toolbar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0A0A0C))
-                    .padding(horizontal = 6.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                ToolbarIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
-                    enabled = canGoBack,
-                    onClick = { webViewRef?.goBack() }
-                )
-                ToolbarIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = "Forward",
-                    enabled = canGoForward,
-                    onClick = { webViewRef?.goForward() }
-                )
-                ToolbarIconButton(
-                    icon = Icons.Rounded.Refresh,
-                    contentDescription = "Reload",
-                    onClick = { webViewRef?.reload() }
-                )
-
-                // Editable URL / search bar
-                Box(
+            // Minimal dark AMOLED browser toolbar (completely hidden in chromeless YouTube app mode)
+            if (!youtubeAppMode) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF161619))
-                        .border(1.dp, config.defaultBorderColor, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.CenterStart
+                        .fillMaxWidth()
+                        .background(Color(0xFF0A0A0C))
+                        .padding(horizontal = 4.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    BasicTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            color = VaultColors.TextPrimary,
-                            fontSize = 12.sp
-                        ),
-                        cursorBrush = SolidColor(VaultColors.TextPrimary),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Go
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onGo = { navigateToInput() }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                    ToolbarIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        enabled = activeTab.canGoBack,
+                        onClick = { activeTab.webView?.goBack() }
                     )
-                }
+                    ToolbarIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = "Forward",
+                        enabled = activeTab.canGoForward,
+                        onClick = { activeTab.webView?.goForward() }
+                    )
+                    ToolbarIconButton(
+                        icon = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                        contentDescription = if (isLoading) "Stop" else "Reload",
+                        onClick = {
+                            if (isLoading) activeTab.webView?.stopLoading()
+                            else activeTab.webView?.reload()
+                        }
+                    )
 
-                // Share / Save current page link button
-                ToolbarIconButton(
-                    icon = Icons.Rounded.Share,
-                    contentDescription = "Save current link",
-                    onClick = {
-                        val active = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentPageUrl
-                        maybePromptCopiedUrl(active, force = true)
-                    }
-                )
-
-                // Adblock shield toggle (ON by default)
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (adblockEnabled) VaultColors.SavedCheck.copy(alpha = 0.16f)
-                            else Color.Transparent
+                    // Editable URL / search bar
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF161619))
+                            .border(1.dp, config.defaultBorderColor, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 11.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        BasicTextField(
+                            value = urlInput,
+                            onValueChange = { urlInput = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = VaultColors.TextPrimary,
+                                fontSize = 12.sp
+                            ),
+                            cursorBrush = SolidColor(VaultColors.TextPrimary),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Go
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onGo = { navigateToInput() }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        .clickable {
-                            val next = !adblockEnabled
-                            adblockEnabled = next
-                            adblockEnabledRef.set(next)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = if (adblockEnabled) "Adblock ON" else "Adblock OFF",
-                        tint = if (adblockEnabled) VaultColors.SavedCheck else VaultColors.TextTertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                    }
 
-                ToolbarIconButton(
-                    icon = Icons.Rounded.Close,
-                    contentDescription = "Close browser",
-                    onClick = onClose
-                )
+                    // Share / Save current page link button
+                    ToolbarIconButton(
+                        icon = Icons.Rounded.Share,
+                        contentDescription = "Save current link",
+                        onClick = {
+                            val active = activeTab.webView?.url?.takeIf { it.isNotBlank() } ?: activeTab.url
+                            maybePromptCopiedUrl(active, force = true)
+                        }
+                    )
+
+                    // Tab switcher badge
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showTabsSheet = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .border(1.5.dp, VaultColors.TextPrimary, RoundedCornerShape(5.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tabs.size.coerceAtMost(99).toString(),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = VaultColors.TextPrimary
+                            )
+                        }
+                    }
+
+                    // Adblock shield toggle (ON by default)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (adblockEnabled) VaultColors.SavedCheck.copy(alpha = 0.16f)
+                                else Color.Transparent
+                            )
+                            .clickable {
+                                val next = !adblockEnabled
+                                adblockEnabled = next
+                                adblockEnabledRef.set(next)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = if (adblockEnabled) "Adblock ON" else "Adblock OFF",
+                            tint = if (adblockEnabled) VaultColors.SavedCheck else VaultColors.TextTertiary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+
+                    // Compact ⋮ overflow menu
+                    Box {
+                        ToolbarIconButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "Browser menu",
+                            onClick = { showOverflowMenu = true }
+                        )
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                            containerColor = VaultColors.ElevatedSheet
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Home, contentDescription = null, tint = VaultColors.TextPrimary)
+                                },
+                                text = { Text("Home", color = VaultColors.TextPrimary) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    activeTab.url = DEFAULT_START_URL
+                                    urlInput = DEFAULT_START_URL
+                                    activeTab.webView?.loadUrl(DEFAULT_START_URL)
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        contentDescription = null,
+                                        tint = if (isCurrentBookmarked) VaultColors.SavedCheck else VaultColors.TextPrimary
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        if (isCurrentBookmarked) "Remove bookmark" else "Bookmark page",
+                                        color = VaultColors.TextPrimary
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    toggleBookmark()
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.History, contentDescription = null, tint = VaultColors.TextPrimary)
+                                },
+                                text = { Text("Bookmarks & History", color = VaultColors.TextPrimary) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showLibrarySheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.DesktopWindows,
+                                        contentDescription = null,
+                                        tint = if (activeTab.desktopMode) VaultColors.SavedCheck else VaultColors.TextPrimary
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        if (activeTab.desktopMode) "Desktop site: ON" else "Desktop site: OFF",
+                                        color = if (activeTab.desktopMode) VaultColors.SavedCheck else VaultColors.TextPrimary
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    toggleDesktopMode()
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = VaultColors.TextPrimary)
+                                },
+                                text = { Text("Open in external browser", color = VaultColors.TextPrimary) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    runCatching {
+                                        val external = Intent(Intent.ACTION_VIEW, Uri.parse(activeTab.url))
+                                        context.startActivity(external)
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Close, contentDescription = null, tint = VaultColors.SubtleDanger)
+                                },
+                                text = { Text("Close browser", color = VaultColors.SubtleDanger) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onClose()
+                                }
+                            )
+                        }
+                    }
+                }
             }
 
-            // Thin loading progress bar under toolbar
-            if (loadProgress in 1..99) {
+            // Thin loading progress bar under toolbar (also shown subtly in YouTube mode while loading)
+            if (isLoading) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -812,158 +1328,38 @@ fun InAppBrowserScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(loadProgress / 100f)
+                            .fillMaxWidth(activeTab.loadProgress / 100f)
                             .height(2.dp)
                             .background(VaultColors.TextPrimary)
                     )
                 }
-            } else {
+            } else if (!youtubeAppMode) {
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
             }
 
-            // WebView content
+            // Multi-tab WebView host container (preserves WebView state/scroll/playback across tab switches)
             AndroidView(
                 factory = { ctx ->
-                    WebView(ctx).apply {
+                    FrameLayout(ctx).apply {
                         setBackgroundColor(android.graphics.Color.BLACK)
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            mediaPlaybackRequiresUserGesture = false
-                            setSupportMultipleWindows(true) // Routed to onCreateWindow -> false to block ad popups
-                            javaScriptCanOpenWindowsAutomatically = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                            builtInZoomControls = true
-                            displayZoomControls = false
-                        }
-                        addJavascriptInterface(
-                            GrabberJsBridge(
-                                onUrlFound = { foundUrl -> recordStream(foundUrl) },
-                                onVideoMeta = { json -> recordVideoMeta(json) },
-                                onCopiedText = { copied -> maybePromptCopiedUrl(copied, force = true) }
-                            ),
-                            "ReelVaultGrabber"
-                        )
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress.coerceIn(0, 100)
-                            }
-
-                            override fun onCreateWindow(
-                                view: WebView?,
-                                isDialog: Boolean,
-                                isUserGesture: Boolean,
-                                resultMsg: Message?
-                            ): Boolean {
-                                // Block unwanted popup windows / ad redirects
-                                return false
-                            }
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): WebResourceResponse? {
-                                val reqUri = request?.url ?: return null
-                                val host = reqUri.host
-                                val reqStr = reqUri.toString()
-                                if (adblockEnabledRef.get() &&
-                                    (isBlockedAdHost(host, adblockHosts) || isBlockedAdPath(reqStr.lowercase()))
-                                ) {
-                                    return WebResourceResponse(
-                                        "text/plain",
-                                        "utf-8",
-                                        ByteArrayInputStream(ByteArray(0))
-                                    )
-                                }
-                                recordStream(reqStr)
-                                return null
-                            }
-
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val reqUri = request?.url ?: return false
-                                val scheme = reqUri.scheme?.lowercase().orEmpty()
-                                if (scheme != "http" && scheme != "https") {
-                                    return true // Block intent:// and spam schemes
-                                }
-                                if (adblockEnabledRef.get() && isBlockedAdHost(reqUri.host, adblockHosts)) {
-                                    return true // Block redirects to ad/popunder hosts
-                                }
-                                return false
-                            }
-
-                            override fun doUpdateVisitedHistory(
-                                view: WebView?,
-                                url: String?,
-                                isReload: Boolean
-                            ) {
-                                super.doUpdateVisitedHistory(view, url, isReload)
-                                val newUrl = url ?: return
-                                mainHandler.post {
-                                    val changedPage = newUrl.substringBefore('#') != currentPageUrl.substringBefore('#')
-                                    currentPageUrl = newUrl
-                                    urlInput = newUrl
-                                    canGoBack = view?.canGoBack() == true
-                                    canGoForward = view?.canGoForward() == true
-                                    if (isYouTubeVideoPageUrl(newUrl)) {
-                                        if (changedPage) {
-                                            detectedStreams.clear()
-                                            showExtraStreams = false
-                                        }
-                                        recordStream(newUrl)
-                                    }
-                                    view?.evaluateJavascript(MEDIA_SCAN_JS, null)
-                                }
-                            }
-
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                val newUrl = url ?: return
-                                mainHandler.post {
-                                    currentPageUrl = newUrl
-                                    urlInput = newUrl
-                                    canGoBack = view?.canGoBack() == true
-                                    canGoForward = view?.canGoForward() == true
-                                    detectedStreams.clear()
-                                    showExtraStreams = false
-                                    if (isYouTubeVideoPageUrl(newUrl)) {
-                                        recordStream(newUrl)
-                                    }
-                                }
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                mainHandler.post {
-                                    if (!url.isNullOrBlank()) {
-                                        currentPageUrl = url
-                                        urlInput = url
-                                        if (isYouTubeVideoPageUrl(url)) {
-                                            recordStream(url)
-                                        }
-                                    }
-                                    canGoBack = view?.canGoBack() == true
-                                    canGoForward = view?.canGoForward() == true
-                                    loadProgress = 100
-                                    view?.evaluateJavascript(MEDIA_SCAN_JS, null)
-                                }
-                            }
-                        }
-                        webViewRef = this
-                        loadUrl(initialUrl)
                     }
                 },
-                update = { wv ->
-                    if (webViewRef !== wv) webViewRef = wv
+                update = { container ->
+                    val wv = activeTab.webView ?: createWebViewForTab(container.context, activeTab)
+                    webViewRef = wv
+                    if (container.childCount != 1 || container.getChildAt(0) !== wv) {
+                        (wv.parent as? ViewGroup)?.removeView(wv)
+                        container.removeAllViews()
+                        container.addView(wv)
+                    }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .then(
+                        if (youtubeAppMode) Modifier.navigationBarsPadding().padding(bottom = 78.dp)
+                        else Modifier
+                    )
             )
         }
 
@@ -974,7 +1370,8 @@ fun InAppBrowserScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 22.dp)
+                .then(if (youtubeAppMode) Modifier.navigationBarsPadding() else Modifier)
+                .padding(bottom = if (youtubeAppMode) 90.dp else 22.dp)
         ) {
             LiquidGlassSurface(
                 modifier = Modifier.clickable {
@@ -1007,6 +1404,255 @@ fun InAppBrowserScreen(
                         ),
                         color = VaultColors.TextPrimary
                     )
+                }
+            }
+        }
+    }
+
+    // Tab switcher sheet
+    if (showTabsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTabsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = VaultColors.ElevatedSheet,
+            contentColor = VaultColors.TextPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Open Tabs (${tabs.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = VaultColors.TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable { openNewTab(DEFAULT_START_URL) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New Tab",
+                            tint = VaultColors.TextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "New Tab",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VaultColors.TextPrimary
+                        )
+                    }
+                }
+                HorizontalDivider(color = config.defaultBorderColor)
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(tabs, key = { it.id }) { tab ->
+                        val isActive = tab.id == activeTabId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isActive) Color(0xFF1F1F24) else Color(0xFF141417))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isActive) VaultColors.SavedCheck else config.defaultBorderColor,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable {
+                                    activeTabId = tab.id
+                                    urlInput = tab.url
+                                    showTabsSheet = false
+                                }
+                                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tab.title.ifBlank { tab.url },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = VaultColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = tab.url,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VaultColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable { closeTab(tab) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close tab",
+                                    tint = VaultColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Bookmarks & History sheet
+    if (showLibrarySheet) {
+        val entries = if (libraryShowHistory) history else bookmarks
+        ModalBottomSheet(
+            onDismissRequest = { showLibrarySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = VaultColors.ElevatedSheet,
+            contentColor = VaultColors.TextPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (!libraryShowHistory) VaultColors.TextPrimary else Color.White.copy(alpha = 0.08f))
+                            .clickable { libraryShowHistory = false }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "Bookmarks (${bookmarks.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (!libraryShowHistory) VaultColors.PitchBlack else VaultColors.TextPrimary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (libraryShowHistory) VaultColors.TextPrimary else Color.White.copy(alpha = 0.08f))
+                            .clickable { libraryShowHistory = true }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "History (${history.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (libraryShowHistory) VaultColors.PitchBlack else VaultColors.TextPrimary
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (libraryShowHistory && history.isNotEmpty()) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VaultColors.SubtleDanger,
+                            modifier = Modifier
+                                .clickable {
+                                    history.clear()
+                                    BrowserStorage.saveHistory(context, emptyList())
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(color = config.defaultBorderColor)
+                if (entries.isEmpty()) {
+                    Text(
+                        text = if (libraryShowHistory) "No browsing history yet." else "No bookmarks saved yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VaultColors.TextTertiary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(320.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(entries, key = { "${libraryShowHistory}_${it.url}_${it.timestamp}" }) { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF141417))
+                                    .clickable {
+                                        showLibrarySheet = false
+                                        activeTab.url = entry.url
+                                        urlInput = entry.url
+                                        activeTab.webView?.loadUrl(entry.url)
+                                    }
+                                    .padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.title,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = VaultColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = entry.url,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                                        color = VaultColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (!libraryShowHistory) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                bookmarks.removeAll { it.url == entry.url }
+                                                BrowserStorage.saveBookmarks(context, bookmarks.toList())
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Remove bookmark",
+                                            tint = VaultColors.TextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

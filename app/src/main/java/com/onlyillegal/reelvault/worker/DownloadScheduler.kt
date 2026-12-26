@@ -129,7 +129,12 @@ class DownloadScheduler(
                         }
                     },
                     onFailure = { err ->
-                        val msg = err.message?.take(100) ?: "Failed to load playlist"
+                        val msg = err.message
+                            ?.replace(Regex("""^ERROR:\s*\[[^\]]+\]\s*[A-Za-z0-9_-]+:\s*""", RegexOption.IGNORE_CASE), "")
+                            ?.trim()
+                            ?.take(160)
+                            ?.ifBlank { null }
+                            ?: "Failed to load playlist"
                         withContext(Dispatchers.Main) {
                             if (onMessage != null) onMessage(msg)
                             else Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()

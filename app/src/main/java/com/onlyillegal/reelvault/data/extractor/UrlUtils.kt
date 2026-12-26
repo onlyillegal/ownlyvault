@@ -86,6 +86,15 @@ object UrlUtils {
         return !listId.startsWith("RD", ignoreCase = true)
     }
 
+    /**
+     * Normalizes youtube.com/m.youtube.com/music.youtube.com playlist links (stripping ?si= etc.)
+     * to canonical https://www.youtube.com/playlist?list=<ID>.
+     */
+    fun canonicalizeYouTubePlaylistUrl(url: String): String {
+        val listId = extractYouTubePlaylistId(url) ?: return url.trim()
+        return "https://www.youtube.com/playlist?list=$listId"
+    }
+
     fun inferExtensionFromUrl(url: String, defaultExt: String): String {
         val clean = url.substringBefore('?').substringBefore('#').lowercase()
         val ext = clean.substringAfterLast('.', "")

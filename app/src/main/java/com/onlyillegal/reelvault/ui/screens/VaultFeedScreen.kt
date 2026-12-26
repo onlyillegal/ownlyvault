@@ -458,6 +458,48 @@ fun VaultFeedScreen(
                             )
                         }
                     }
+
+                    // Instagram-style carousel pagination dots (sliding window capped at 7 dots)
+                    val totalSlides = slidePaths.size
+                    val activeSlide = carouselState.currentPage.coerceIn(0, totalSlides - 1)
+                    val maxVisibleDots = 7
+                    val windowStart = if (totalSlides <= maxVisibleDots) {
+                        0
+                    } else {
+                        (activeSlide - maxVisibleDots / 2).coerceIn(0, totalSlides - maxVisibleDots)
+                    }
+                    val windowEnd = (windowStart + maxVisibleDots).coerceAtMost(totalSlides)
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 104.dp)
+                            .background(Color.Black.copy(alpha = 0.42f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (dotIdx in windowStart until windowEnd) {
+                            val isActive = dotIdx == activeSlide
+                            val isEdgeOverflow = totalSlides > maxVisibleDots && (
+                                (dotIdx == windowStart && windowStart > 0) ||
+                                    (dotIdx == windowEnd - 1 && windowEnd < totalSlides)
+                                )
+                            val dotSize = when {
+                                isActive -> 7.dp
+                                isEdgeOverflow -> 4.dp
+                                else -> 5.5.dp
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(dotSize)
+                                    .background(
+                                        if (isActive) Color.White else Color.White.copy(alpha = 0.38f),
+                                        CircleShape
+                                    )
+                            )
+                        }
+                    }
                 } else {
                     LaunchedEffect(isCurrent) {
                         if (isCurrent) player.pause()

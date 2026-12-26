@@ -96,6 +96,7 @@ fun AddScreen(
     onEnqueue: (url: String, category: VaultCategory) -> Unit,
     onEnqueueGallery: (url: String) -> Unit = {},
     onOpenBrowser: () -> Unit,
+    onOpenYouTube: () -> Unit = {},
     onRetry: (DownloadTaskEntity) -> Unit,
     onDismiss: (DownloadTaskEntity) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -272,6 +273,43 @@ fun AddScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Browse & Grab",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = VaultColors.TextPrimary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LiquidGlassSurface(
+                modifier = Modifier
+                    .height(44.dp)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenYouTube()
+                    },
+                shape = RoundedCornerShape(22.dp),
+                fillColor = VaultColors.GlassFillSubtle,
+                borderColor = config.defaultBorderColor,
+                borderWidth = 1.dp,
+                specularAlpha = 0.08f
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SmartDisplay,
+                        contentDescription = null,
+                        tint = VaultColors.SubtleDanger,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "YouTube",
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = FontWeight.Medium
                         ),

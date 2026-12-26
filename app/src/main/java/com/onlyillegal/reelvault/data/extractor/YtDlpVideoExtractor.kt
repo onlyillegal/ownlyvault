@@ -2783,6 +2783,15 @@ class YtDlpVideoExtractor(
         runCatching {
             ensureInitialized()
             val isMusic = UrlUtils.isMusicYouTubeUrl(url)
+            val listId = UrlUtils.extractYouTubePlaylistId(url)
+            if (listId != null && listId.startsWith("RD", ignoreCase = true)) {
+                throw ExtractorException("Mix/Radio playlists (RD*) are not supported", url)
+            }
+            val targetUrl = if (UrlUtils.isYouTubePlaylistUrl(url)) {
+                UrlUtils.canonicalizeYouTubePlaylistUrl(url)
+            } else {
+                url.trim()
+            }
             val tempCookieCopy = cookiesFile?.takeIf { it.exists() && it.length() > 10L }?.let { src ->
                 runCatching {
                     val copy = File.createTempFile("rv_pl_", ".txt", context.cacheDir)
@@ -2790,33 +2799,29 @@ class YtDlpVideoExtractor(
                     copy
                 }.getOrNull()
             }
-            try {
-                val request = YoutubeDLRequest(url).apply {
+
+            fun runExpandAttempt(useCookies: Boolean): Pair<List<String>, String> {
+                val request = YoutubeDLRequest(targetUrl).apply {
                     addOption("--flat-playlist")
                     addOption("--dump-single-json")
+                    addOption("--yes-playlist")
+                    addOption("--ignore-errors")
                     addOption("--no-warnings")
                     addOption("--no-check-certificates")
                     addOption("--user-agent", browserUserAgent)
-                    if (tempCookieCopy != null) {
+                    if (useCookies && tempCookieCopy != null) {
                         addOption("--cookies", tempCookieCopy.absolutePath)
                     }
                 }
-                val response = YoutubeDL.getInstance().execute(request, "pl_${url.hashCode()}")
+                val suffix = if (useCookies) "auth" else "anon"
+                val response = YoutubeDL.getInstance().execute(request, "pl_${targetUrl.hashCode()}_$suffix")
                 val out = response.out.trim()
-                if (out.isBlank()) {
-                    throw ExtractorException(
-                        "Could not read playlist entries",
-                        response.err.take(2000)
-                    )
-                }
+                val err = response.err.trim()
+                if (out.isBlank()) return emptyList<String>() to err
                 val jsonStart = out.indexOf('{')
-                if (jsonStart < 0) {
-                    throw ExtractorException(
-                        "Unexpected playlist response",
-                        out.take(2000)
-                    )
-                }
-                val root = JSONObject(out.substring(jsonStart))
+                if (jsonStart < 0) return emptyList<String>() to (err.ifBlank { out })
+                val root = runCatching { JSONObject(out.substring(jsonStart)) }.getOrNull()
+                    ?: return emptyList<String>() to (err.ifBlank { out })
                 val entries = root.optJSONArray("entries") ?: JSONArray()
                 val urls = LinkedHashSet<String>()
                 for (i in 0 until entries.length()) {
@@ -2837,11 +2842,45 @@ class YtDlpVideoExtractor(
                         urls.add(resolved)
                     }
                 }
-                urls.toList()
+                return urls.toList() to err
+            }
+
+            try {
+                var lastErr = ""
+                if (tempCookieCopy != null) {
+                    val authAttempt = runCatching { runExpandAttempt(useCookies = true) }
+                    val authUrls = authAttempt.getOrNull()?.first.orEmpty()
+                    if (authUrls.isNotEmpty()) return@runCatching authUrls
+                    lastErr = authAttempt.getOrNull()?.second
+                        ?: authAttempt.exceptionOrNull()?.message.orEmpty()
+                }
+                // Automatic retry without --cookies so public/anonymous playlists still expand
+                val anonAttempt = runCatching { runExpandAttempt(useCookies = false) }
+                val anonUrls = anonAttempt.getOrNull()?.first.orEmpty()
+                if (anonUrls.isNotEmpty()) return@runCatching anonUrls
+                val finalErr = anonAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }
+                    ?: anonAttempt.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                    ?: lastErr
+                val shortReason = cleanPlaylistErrorReason(finalErr)
+                throw ExtractorException(shortReason, finalErr.take(2000))
             } finally {
                 runCatching { tempCookieCopy?.delete() }
             }
         }
+    }
+
+    private fun cleanPlaylistErrorReason(rawErr: String): String {
+        val errorLine = rawErr.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+            ?: rawErr.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }
+            ?: return "Could not read playlist entries"
+        // Strip "ERROR: [youtube:tab] PLxxxxxxxx:" so toast shows the real reason instead of truncating at the ID
+        val stripped = errorLine
+            .replace(Regex("""^ERROR:\s*\[[^\]]+\]\s*[A-Za-z0-9_-]+:\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^ERROR:\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return stripped.ifBlank { "Playlist unavailable or private" }.take(140)
     }
 
     override fun currentVersion(): String? {

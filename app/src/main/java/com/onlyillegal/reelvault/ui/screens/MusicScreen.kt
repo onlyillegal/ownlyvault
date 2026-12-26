@@ -8,6 +8,7 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,9 +81,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -1360,11 +1363,15 @@ fun NowPlayingScreen(
     onCycleRepeat: () -> Unit,
     onJumpToIndex: (Int) -> Unit
 ) {
-    BackHandler(onBack = onDismiss)
-
+    val density = LocalDensity.current
+    val swipeQueueThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
     var showQueueSheet by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+
+    BackHandler(onBack = {
+        if (showQueueSheet) showQueueSheet = false else onDismiss()
+    })
 
     val effectiveDuration = if (durationMs > 0L) durationMs else track.durationMs.coerceAtLeast(1L)
     val liveFraction = (positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
@@ -1392,75 +1399,106 @@ fun NowPlayingScreen(
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Collapse",
-                        tint = VaultColors.TextPrimary,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-                Text(
-                    text = "NOW PLAYING",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = VaultColors.TextSecondary,
-                    letterSpacing = 1.4.sp
-                )
-                IconButton(onClick = { showQueueSheet = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.QueueMusic,
-                        contentDescription = "Up Next",
-                        tint = VaultColors.TextPrimary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Large centered square cover art
-            MusicCoverArt(
-                thumbPath = track.thumbPath,
-                size = null,
-                cornerRadius = 18.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .aspectRatio(1f)
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-            )
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Track title & subtitle
+            // Upper swipe-up region (clear of seekbar slider) opens Up Next queue
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.Start
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .pointerInput(swipeQueueThresholdPx) {
+                        var totalDrag = 0f
+                        var triggered = false
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                totalDrag = 0f
+                                triggered = false
+                            },
+                            onDragEnd = { totalDrag = 0f },
+                            onDragCancel = { totalDrag = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                if (triggered) return@detectVerticalDragGestures
+                                totalDrag += dragAmount
+                                if (totalDrag < -swipeQueueThresholdPx) {
+                                    triggered = true
+                                    showQueueSheet = true
+                                } else if (totalDrag > swipeQueueThresholdPx * 2f) {
+                                    triggered = true
+                                    onDismiss()
+                                }
+                            }
+                        )
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = VaultColors.TextPrimary,
-                    maxLines = 1,
-                    modifier = Modifier.basicMarquee()
+                // Top bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Collapse",
+                            tint = VaultColors.TextPrimary,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Text(
+                        text = "NOW PLAYING",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VaultColors.TextSecondary,
+                        letterSpacing = 1.4.sp
+                    )
+                    IconButton(onClick = { showQueueSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.QueueMusic,
+                            contentDescription = "Up Next",
+                            tint = VaultColors.TextPrimary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Large centered square cover art
+                MusicCoverArt(
+                    thumbPath = track.thumbPath,
+                    size = null,
+                    cornerRadius = 18.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .aspectRatio(1f)
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = track.platform,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = VaultColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Track title & subtitle
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = VaultColors.TextPrimary,
+                        maxLines = 1,
+                        modifier = Modifier.basicMarquee()
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = track.platform,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VaultColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(18.dp))

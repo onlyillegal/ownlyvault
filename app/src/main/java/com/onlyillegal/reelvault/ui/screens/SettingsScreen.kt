@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -103,11 +105,14 @@ fun SettingsScreen(
     onCleanOrphans: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
+    onCopyFullBackupCode: () -> Unit = {},
+    onRestoreFullBackupCode: (String) -> Unit = {},
     onVerifyNukePrivate: (onVerified: () -> Unit) -> Unit,
     onNukeCategory: (VaultCategory) -> Unit
 ) {
     val config = LocalGlassConfig.current
     var showPasteCookiesDialog by remember { mutableStateOf(false) }
+    var showRestoreCodeDialog by remember { mutableStateOf(false) }
     var confirmNukeCategory by remember { mutableStateOf<VaultCategory?>(null) }
     var confirmCleanOrphans by remember { mutableStateOf(false) }
 
@@ -507,6 +512,20 @@ fun SettingsScreen(
                             subtitle = "Merge playlists, tags & optionally queue missing links",
                             onClick = onImportBackup
                         )
+                        HorizontalDivider(color = config.defaultBorderColor)
+                        ActionRow(
+                            icon = Icons.Rounded.ContentCopy,
+                            title = "Copy Full Backup Code",
+                            subtitle = "RVB1 code incl. saved cookies — store privately",
+                            onClick = onCopyFullBackupCode
+                        )
+                        HorizontalDivider(color = config.defaultBorderColor)
+                        ActionRow(
+                            icon = Icons.Rounded.ContentPaste,
+                            title = "Restore from Backup Code",
+                            subtitle = "Paste RVB1:... to restore cookies, playlists & links",
+                            onClick = { showRestoreCodeDialog = true }
+                        )
                     }
                 }
             }
@@ -559,6 +578,16 @@ fun SettingsScreen(
             onSave = { content ->
                 onImportRawCookies(content)
                 showPasteCookiesDialog = false
+            }
+        )
+    }
+
+    if (showRestoreCodeDialog) {
+        RestoreBackupCodeDialog(
+            onDismiss = { showRestoreCodeDialog = false },
+            onRestore = { code ->
+                showRestoreCodeDialog = false
+                onRestoreFullBackupCode(code)
             }
         )
     }
@@ -925,6 +954,113 @@ private fun PasteCookiesDialog(
                         ) {
                             Text(
                                 "Save Cookies",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VaultColors.PitchBlack
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestoreBackupCodeDialog(
+    onDismiss: () -> Unit,
+    onRestore: (String) -> Unit
+) {
+    var text by remember { mutableStateOf("") }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.72f))
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center
+        ) {
+            LiquidGlassSurface(
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .fillMaxWidth()
+                    .clickable(enabled = false) {},
+                shape = RoundedCornerShape(24.dp),
+                fillColor = VaultColors.GlassFillStrong,
+                borderColor = VaultColors.GlassBorderSpecular,
+                blurRadiusPx = 0f
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Restore from Backup Code",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Paste your RVB1:... code. Cookies, playlists, tags, favorites, and missing item queues will be restored.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VaultColors.TextSecondary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .background(Color(0xFF0A0A0C), RoundedCornerShape(14.dp))
+                            .border(1.dp, VaultColors.GlassBorder, RoundedCornerShape(14.dp))
+                            .padding(12.dp)
+                    ) {
+                        if (text.isEmpty()) {
+                            Text(
+                                text = "RVB1:...",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = VaultColors.TextTertiary
+                            )
+                        }
+                        BasicTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                color = VaultColors.TextPrimary
+                            ),
+                            cursorBrush = SolidColor(VaultColors.TextPrimary),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LiquidGlassSurface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clickable(onClick = onDismiss),
+                            shape = RoundedCornerShape(14.dp),
+                            fillColor = VaultColors.GlassFillSubtle
+                        ) {
+                            Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextSecondary)
+                        }
+                        LiquidGlassSurface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clickable(enabled = text.isNotBlank()) { onRestore(text.trim()) },
+                            shape = RoundedCornerShape(14.dp),
+                            fillColor = Color(0xE6FFFFFF),
+                            borderColor = Color.Transparent,
+                            specularAlpha = 0f
+                        ) {
+                            Text(
+                                "Restore",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = VaultColors.PitchBlack

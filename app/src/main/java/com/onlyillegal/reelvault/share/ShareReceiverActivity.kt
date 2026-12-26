@@ -226,6 +226,12 @@ class ShareReceiverActivity : ComponentActivity() {
 
     private fun resolveDirectShareTarget(intent: Intent?): ResolvedShareTarget? {
         if (intent == null) return null
+        when (intent.component?.className) {
+            DirectShareHelper.ALIAS_SFW -> return ResolvedShareTarget(VaultCategory.SFW, exportToGalleryOnly = false)
+            DirectShareHelper.ALIAS_NSFW -> return ResolvedShareTarget(VaultCategory.NSFW, exportToGalleryOnly = false)
+            DirectShareHelper.ALIAS_MUSIC -> return ResolvedShareTarget(VaultCategory.MUSIC, exportToGalleryOnly = false)
+            DirectShareHelper.ALIAS_GALLERY -> return ResolvedShareTarget(VaultCategory.SFW, exportToGalleryOnly = true)
+        }
         val shortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
         when (shortcutId) {
             DirectShareHelper.SHORTCUT_SFW -> return ResolvedShareTarget(VaultCategory.SFW, exportToGalleryOnly = false)

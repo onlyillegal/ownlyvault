@@ -43,4 +43,30 @@ class UrlUtilsTest {
         assertFalse(UrlUtils.isValidHttpUrl("not a url"))
         assertFalse(UrlUtils.isValidHttpUrl("ftp://example.com/file"))
     }
+
+    @Test
+    fun detectsRadioMixPlaylistsAndParsesYtInitialData() {
+        assertTrue(UrlUtils.isRadioOrMixPlaylistId("RDCLAK5uy_abc123"))
+        assertTrue(UrlUtils.isRadioOrMixPlaylistId("rd123456"))
+        assertFalse(UrlUtils.isRadioOrMixPlaylistId("PL1234567890"))
+        assertFalse(UrlUtils.isYouTubePlaylistUrl("https://music.youtube.com/playlist?list=RDAMVMabc"))
+        assertTrue(UrlUtils.isYouTubePlaylistUrl("https://music.youtube.com/playlist?list=PLxyz123"))
+
+        val html = """
+            <html><head></head><body>
+            <script>var ytInitialData = {"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"playlistVideoListRenderer":{"contents":[
+                {"playlistVideoRenderer":{"videoId":"dQw4w9WgXcQ","title":{"runs":[{"text":"Track 1"}]}}},
+                {"playlistVideoRenderer":{"videoId":"9bZkp7q19f0","title":{"runs":[{"text":"Track 2"}]}}},
+                {"playlistVideoRenderer":{"videoId":"dQw4w9WgXcQ","title":{"runs":[{"text":"Duplicate"}]}}},
+                {"playlistVideoRenderer":{"videoId":"3JZ_D3ELwOQ","title":{"runs":[{"text":"Track 3"}]}}}
+            ]}}]}}]}}}]}}};</script>
+            <script>var other = {"videoId":"IGNORED0001"};</script>
+            </body></html>
+        """.trimIndent()
+
+        assertEquals(
+            listOf("dQw4w9WgXcQ", "9bZkp7q19f0", "3JZ_D3ELwOQ"),
+            UrlUtils.extractYouTubePlaylistVideoIdsFromHtml(html)
+        )
+    }
 }

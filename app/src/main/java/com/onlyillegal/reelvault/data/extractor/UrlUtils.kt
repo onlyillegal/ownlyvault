@@ -95,6 +95,86 @@ object UrlUtils {
         return "https://www.youtube.com/playlist?list=$listId"
     }
 
+    fun isRadioOrMixPlaylistId(listId: String?): Boolean =
+        !listId.isNullOrBlank() && listId.startsWith("RD", ignoreCase = true)
+
+    /**
+     * Extracts ordered, unique 11-character YouTube video IDs from playlist page HTML
+     * by scanning ytInitialData for playlistVideoRenderer (falling back to playlistPanelVideoRenderer).
+     */
+    fun extractYouTubePlaylistVideoIdsFromHtml(html: String): List<String> {
+        if (html.isBlank()) return emptyList()
+        val dataScope = extractYtInitialDataSlice(html) ?: html
+        val orderedIds = LinkedHashSet<String>()
+
+        collectRendererVideoIds(dataScope, "playlistVideoRenderer", orderedIds)
+        if (orderedIds.isEmpty()) {
+            collectRendererVideoIds(dataScope, "playlistPanelVideoRenderer", orderedIds)
+        }
+        return orderedIds.toList()
+    }
+
+    private val VIDEO_ID_REGEX = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
+
+    private fun extractYtInitialDataSlice(html: String): String? {
+        val markerRegex = Regex("""(?:var\s+ytInitialData|window\["ytInitialData"\]|ytInitialData)\s*=\s*\{""")
+        val match = markerRegex.find(html) ?: return null
+        val startBrace = match.range.last
+        val endScript = html.indexOf("</script>", startIndex = startBrace)
+        val limit = if (endScript > startBrace) endScript else minOf(html.length, startBrace + 5_000_000)
+        return html.substring(startBrace, limit)
+    }
+
+    private fun collectRendererVideoIds(
+        source: String,
+        rendererKey: String,
+        out: MutableSet<String>
+    ) {
+        val keyRegex = Regex(""""$rendererKey"\s*:\s*\{""")
+        for (match in keyRegex.findAll(source)) {
+            val openBrace = match.range.last
+            val blockEnd = findBalancedObjectEnd(source, openBrace, maxLength = 25_000)
+            val block = if (blockEnd > openBrace) {
+                source.substring(openBrace, blockEnd + 1)
+            } else {
+                source.substring(openBrace, minOf(source.length, openBrace + 1000))
+            }
+            val id = VIDEO_ID_REGEX.find(block)?.groupValues?.getOrNull(1)
+            if (id != null) out.add(id)
+        }
+    }
+
+    private fun findBalancedObjectEnd(source: String, openBraceIdx: Int, maxLength: Int): Int {
+        var depth = 0
+        var inString = false
+        var escape = false
+        val limit = minOf(source.length, openBraceIdx + maxLength)
+        var i = openBraceIdx
+        while (i < limit) {
+            val ch = source[i]
+            if (inString) {
+                if (escape) {
+                    escape = false
+                } else if (ch == '\\') {
+                    escape = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return i
+                    }
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
     fun inferExtensionFromUrl(url: String, defaultExt: String): String {
         val clean = url.substringBefore('?').substringBefore('#').lowercase()
         val ext = clean.substringAfterLast('.', "")

@@ -128,15 +128,24 @@ class YtDlpVideoExtractor(
                 logBuilder.appendLine("yt-dlp version: ${currentVersion() ?: "unknown"}")
 
                 val masterCookieSnapshot = validCookies?.let { runCatching { it.readText() }.getOrNull() }
+                val isIgOrYt = UrlUtils.isInstagramUrl(url) || UrlUtils.isYouTubeUrl(url)
                 var lastAudioErr: Throwable? = null
+                var anonAudioSawAuthError = false
                 val audioPlans = buildYtDlpAudioAttempts(
                     url,
                     hasCookies = masterCookieSnapshot != null || !cleanCookieOverride.isNullOrBlank()
                 )
                 for ((idx, plan) in audioPlans.withIndex()) {
+                    if (isIgOrYt && plan.useCookies && !anonAudioSawAuthError) {
+                        logBuilder.appendLine(
+                            "\n[Audio Attempt ${idx + 1}/${audioPlans.size}] skipped (cookies=true) — anonymous failure was not an auth/login/private/age-restricted error"
+                        )
+                        continue
+                    }
+                    val targetUrl = plan.urlOverride ?: url
                     jobDir.listFiles()?.forEach { it.deleteRecursively() }
                     logBuilder.appendLine(
-                        "\n[Audio Attempt ${idx + 1}/${audioPlans.size}] m4a=${plan.convertToM4a} cookies=${plan.useCookies} args=${plan.extraArgs}"
+                        "\n[Audio Attempt ${idx + 1}/${audioPlans.size}] m4a=${plan.convertToM4a} cookies=${plan.useCookies} target=$targetUrl args=${plan.extraArgs}"
                     )
 
                     val tempCookieCopy = if (!plan.useCookies) {
@@ -153,7 +162,7 @@ class YtDlpVideoExtractor(
 
                     try {
                         val audioResult = executeYtDlpAudioAttempt(
-                            url = url,
+                            url = targetUrl,
                             taskId = taskId,
                             jobDir = jobDir,
                             platform = platform,
@@ -169,7 +178,12 @@ class YtDlpVideoExtractor(
                         if (audioResult != null) return@runCatching audioResult
                     } catch (e: Throwable) {
                         lastAudioErr = e
-                        logBuilder.appendLine("ERROR: ${e.message ?: e.javaClass.simpleName}")
+                        val msg = e.message ?: e.javaClass.simpleName
+                        logBuilder.appendLine("ERROR: $msg")
+                        if (!plan.useCookies && isAuthRequiredError(msg)) {
+                            anonAudioSawAuthError = true
+                            logBuilder.appendLine("Detected auth/login/private/age-restricted error — authenticated fallback allowed.")
+                        }
                     } finally {
                         tempCookieCopy?.delete()
                     }
@@ -209,15 +223,24 @@ class YtDlpVideoExtractor(
             logBuilder.appendLine("yt-dlp version: ${currentVersion() ?: "unknown"}")
 
             val masterCookieSnapshot = validCookies?.let { runCatching { it.readText() }.getOrNull() }
+            val isIgOrYt = UrlUtils.isInstagramUrl(url) || UrlUtils.isYouTubeUrl(url)
             val attempts = buildYtDlpAttempts(url, hasCookies = masterCookieSnapshot != null || !cleanCookieOverride.isNullOrBlank())
             var lastError: Throwable? = null
             var noVideoFormatsDetected = false
+            var anonSawAuthError = false
 
             for ((idx, plan) in attempts.withIndex()) {
+                if (isIgOrYt && plan.useCookies && !anonSawAuthError) {
+                    logBuilder.appendLine(
+                        "\n[Attempt ${idx + 1}/${attempts.size}] skipped (cookies=true) — anonymous failure was not an auth/login/private/age-restricted error"
+                    )
+                    continue
+                }
+                val targetUrl = plan.urlOverride ?: url
                 // Clean any partial debris from previous failed attempt
                 jobDir.listFiles()?.forEach { it.deleteRecursively() }
                 logBuilder.appendLine(
-                    "\n[Attempt ${idx + 1}/${attempts.size}] cookies=${plan.useCookies} faststart=${plan.useFaststart} extraArgs=${plan.extraArgs}"
+                    "\n[Attempt ${idx + 1}/${attempts.size}] cookies=${plan.useCookies} faststart=${plan.useFaststart} target=$targetUrl extraArgs=${plan.extraArgs}"
                 )
 
                 // NEVER pass master cookies.txt directly to yt-dlp (prevents session cookie corruption)
@@ -235,7 +258,7 @@ class YtDlpVideoExtractor(
 
                 try {
                     val result = executeYtDlpAttempt(
-                        url = url,
+                        url = targetUrl,
                         taskId = taskId,
                         jobDir = jobDir,
                         platform = platform,
@@ -244,7 +267,7 @@ class YtDlpVideoExtractor(
                         useFaststart = plan.useFaststart,
                         referer = referer,
                         userAgent = userAgent,
-                        cookieHeader = if (plan.useCookies) cleanCookieOverride else null,
+                        cookieHeader = if (plan.useCookies && tempCookieCopy == null) cleanCookieOverride else null,
                         onProgress = onProgress,
                         logBuilder = logBuilder
                     )
@@ -255,6 +278,10 @@ class YtDlpVideoExtractor(
                     lastError = t
                     val msg = t.message.orEmpty()
                     logBuilder.appendLine("ERROR: $msg")
+                    if (!plan.useCookies && isAuthRequiredError(msg)) {
+                        anonSawAuthError = true
+                        logBuilder.appendLine("Detected auth/login/private/age-restricted error — authenticated fallback allowed.")
+                    }
                     if (msg.contains("No video formats found", ignoreCase = true) ||
                         msg.contains("There is no video in this post", ignoreCase = true)
                     ) {
@@ -306,12 +333,13 @@ class YtDlpVideoExtractor(
 
             var igFailureReason: String? = null
             if (UrlUtils.isInstagramUrl(url) || noVideoFormatsDetected) {
-                logBuilder.appendLine("\n[Fallback] Native OkHttp Instagram photo & carousel extractor")
+                logBuilder.appendLine("\n[Fallback] Native OkHttp Instagram photo & carousel extractor (anonymous-first)")
                 val igResult = tryInstagramFallback(
                     url = url,
                     jobDir = jobDir,
                     taskId = taskId,
                     cookieText = masterCookieSnapshot,
+                    priorAuthError = anonSawAuthError,
                     onProgress = onProgress,
                     logBuilder = logBuilder
                 )
@@ -321,7 +349,9 @@ class YtDlpVideoExtractor(
 
             // All strategies failed — surface concise message + FULL copyable log
             jobDir.deleteRecursively()
-            val summary = if (noVideoFormatsDetected && !igFailureReason.isNullOrBlank()) {
+            val summary = if (!igFailureReason.isNullOrBlank() &&
+                (noVideoFormatsDetected || UrlUtils.isInstagramUrl(url))
+            ) {
                 igFailureReason
             } else {
                 buildFriendlyErrorSummary(platform, lastError?.message, validCookies != null)
@@ -337,29 +367,23 @@ class YtDlpVideoExtractor(
 
     private data class YtDlpAttemptPlan(
         val extraArgs: List<Pair<String, String?>>,
-        val useCookies: Boolean = true,
-        val useFaststart: Boolean = true
+        val useCookies: Boolean = false,
+        val useFaststart: Boolean = true,
+        val urlOverride: String? = null
     )
 
     private data class YtDlpAudioAttemptPlan(
         val convertToM4a: Boolean,
         val useCookies: Boolean,
-        val extraArgs: List<Pair<String, String?>> = emptyList()
+        val extraArgs: List<Pair<String, String?>> = emptyList(),
+        val urlOverride: String? = null
     )
 
     private fun buildYtDlpAudioAttempts(url: String, hasCookies: Boolean): List<YtDlpAudioAttemptPlan> {
-        return if (UrlUtils.isYouTubeUrl(url)) {
-            buildList {
-                if (hasCookies) {
-                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = true))
-                    add(
-                        YtDlpAudioAttemptPlan(
-                            convertToM4a = true,
-                            useCookies = true,
-                            extraArgs = listOf("--extractor-args" to "youtube:player_client=android,ios,mweb")
-                        )
-                    )
-                }
+        return when {
+            UrlUtils.isYouTubeUrl(url) -> buildList {
+                // Always try anonymous FIRST to avoid triggering bot-checks with cookies
+                add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = false))
                 add(
                     YtDlpAudioAttemptPlan(
                         convertToM4a = true,
@@ -374,9 +398,33 @@ class YtDlpVideoExtractor(
                         extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded")
                     )
                 )
+                // Only reached when anonymous fails specifically with auth/login/private/age-restricted error
+                if (hasCookies) {
+                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = true))
+                    add(
+                        YtDlpAudioAttemptPlan(
+                            convertToM4a = true,
+                            useCookies = true,
+                            extraArgs = listOf("--extractor-args" to "youtube:player_client=android,ios,mweb")
+                        )
+                    )
+                }
             }
-        } else {
-            buildList {
+            UrlUtils.isInstagramUrl(url) -> buildList {
+                val altUrl = alternateInstagramUrl(url)
+                // Always try anonymous FIRST (and retry /p/ <-> /reel/) so burner accounts are never flagged
+                add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = false))
+                if (altUrl != null) {
+                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = false, urlOverride = altUrl))
+                }
+                add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = false))
+                // Only reached on auth/login/private/401/403 error
+                if (hasCookies) {
+                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = true))
+                    add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = true))
+                }
+            }
+            else -> buildList {
                 add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = hasCookies))
                 add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = hasCookies))
                 if (hasCookies) {
@@ -389,6 +437,16 @@ class YtDlpVideoExtractor(
     private fun buildYtDlpAttempts(url: String, hasCookies: Boolean): List<YtDlpAttemptPlan> {
         return when {
             UrlUtils.isYouTubeUrl(url) -> buildList {
+                // Always try anonymous default -> anonymous alternate player_client FIRST
+                add(YtDlpAttemptPlan(emptyList(), useCookies = false, useFaststart = true))
+                add(
+                    YtDlpAttemptPlan(
+                        extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded"),
+                        useCookies = false,
+                        useFaststart = false
+                    )
+                )
+                // Only reached when anonymous fails specifically with auth/login/private/age-restricted error
                 if (hasCookies) {
                     add(YtDlpAttemptPlan(emptyList(), useCookies = true, useFaststart = true))
                     add(
@@ -399,25 +457,50 @@ class YtDlpVideoExtractor(
                         )
                     )
                 }
-                // Retry without cookies so stale/flagged cookies never block public YouTube videos
+            }
+            UrlUtils.isInstagramUrl(url) -> buildList {
+                val altUrl = alternateInstagramUrl(url)
+                // Always try anonymous FIRST (/p/ <-> /reel/ + mobile app UA + --ignore-no-formats-error)
+                add(YtDlpAttemptPlan(listOf("--user-agent" to browserUserAgent), useCookies = false, useFaststart = true))
+                if (altUrl != null) {
+                    add(
+                        YtDlpAttemptPlan(
+                            extraArgs = listOf("--user-agent" to browserUserAgent),
+                            useCookies = false,
+                            useFaststart = false,
+                            urlOverride = altUrl
+                        )
+                    )
+                }
                 add(
                     YtDlpAttemptPlan(
-                        extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded"),
+                        extraArgs = listOf("--user-agent" to instagramAppUserAgent),
                         useCookies = false,
                         useFaststart = false
                     )
                 )
-            }
-            UrlUtils.isInstagramUrl(url) -> listOf(
-                YtDlpAttemptPlan(listOf("--user-agent" to browserUserAgent), useCookies = true, useFaststart = true),
-                YtDlpAttemptPlan(
-                    listOf(
-                        "--user-agent" to "Instagram 312.0.0.34.111 Android (33/13; 420dpi; 1080x2400; Google/google; Pixel 7; panther; panther; en_US; 552503421)"
-                    ),
-                    useCookies = true,
-                    useFaststart = false
+                add(
+                    YtDlpAttemptPlan(
+                        extraArgs = listOf(
+                            "--user-agent" to browserUserAgent,
+                            "--ignore-no-formats-error" to null
+                        ),
+                        useCookies = false,
+                        useFaststart = false
+                    )
                 )
-            )
+                // Only reached on auth/login/private/401/403 error
+                if (hasCookies) {
+                    add(YtDlpAttemptPlan(listOf("--user-agent" to browserUserAgent), useCookies = true, useFaststart = true))
+                    add(
+                        YtDlpAttemptPlan(
+                            extraArgs = listOf("--user-agent" to instagramAppUserAgent),
+                            useCookies = true,
+                            useFaststart = false
+                        )
+                    )
+                }
+            }
             UrlUtils.isRedditUrl(url) -> listOf(
                 YtDlpAttemptPlan(listOf("--user-agent" to browserUserAgent), useCookies = true, useFaststart = true),
                 YtDlpAttemptPlan(emptyList(), useCookies = true, useFaststart = false)
@@ -432,6 +515,57 @@ class YtDlpVideoExtractor(
                 }
             }
         }
+    }
+
+    private fun alternateInstagramUrl(url: String): String? {
+        val shortcode = extractInstagramShortcode(url) ?: return null
+        val isReel = Regex("""instagram\.com/reels?/""", RegexOption.IGNORE_CASE).containsMatchIn(url)
+        return if (isReel) {
+            "https://www.instagram.com/p/$shortcode/"
+        } else {
+            "https://www.instagram.com/reel/$shortcode/"
+        }
+    }
+
+    private fun isAuthRequiredError(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        val msg = raw.lowercase()
+        // Never trigger cookie fallback solely for YouTube anti-bot challenges
+        if (msg.contains("not a bot") &&
+            !msg.contains("confirm your age") &&
+            !msg.contains("age-restricted") &&
+            !msg.contains("age restricted") &&
+            !msg.contains("private video") &&
+            !msg.contains("members-only") &&
+            !msg.contains("members only")
+        ) {
+            return false
+        }
+        return msg.contains("login required") ||
+            msg.contains("login_required") ||
+            msg.contains("accounts/login") ||
+            msg.contains("log in") ||
+            msg.contains("must be logged in") ||
+            msg.contains("not logged in") ||
+            msg.contains("empty media response") ||
+            msg.contains("private video") ||
+            msg.contains("private account") ||
+            msg.contains("this account is private") ||
+            msg.contains("this playlist is private") ||
+            msg.contains("age-restricted") ||
+            msg.contains("age restricted") ||
+            msg.contains("confirm your age") ||
+            msg.contains("inappropriate for some users") ||
+            msg.contains("members-only") ||
+            msg.contains("members only") ||
+            msg.contains("requires authentication") ||
+            msg.contains("unauthorized") ||
+            msg.contains("http error 401") ||
+            msg.contains("http error 403") ||
+            Regex("""\bhttp\s+(?:401|403)\b""").containsMatchIn(msg) ||
+            Regex("""\bstatus\s*[:=]\s*(?:401|403)\b""").containsMatchIn(msg) ||
+            msg.contains("401 unauthorized") ||
+            msg.contains("403 forbidden")
     }
 
     private fun executeYtDlpAttempt(
@@ -1527,12 +1661,14 @@ class YtDlpVideoExtractor(
         jobDir: File,
         taskId: String,
         cookieText: String?,
+        priorAuthError: Boolean = false,
         onProgress: (Float, Long, String) -> Unit,
         logBuilder: StringBuilder
     ): IgFallbackResult {
         val statusCodes = LinkedHashSet<Int>()
         val slideStatusCodes = LinkedHashSet<Int>()
         var sawLoginRedirect = false
+        var sawAnonAuthError = priorAuthError
         var lastErrorMsg: String? = null
 
         fun formatRedirectInfo(resp: okhttp3.Response): String {
@@ -1604,7 +1740,7 @@ class YtDlpVideoExtractor(
                 url.substringBefore('?').trimEnd('/') + "/"
             }
 
-            // Always pull persisted cookies from SecureCookieStore if not already provided
+            // Load persisted cookies lazily only if an anonymous attempt fails with an auth/login error
             val effectiveCookieText = cookieText?.takeIf { it.isNotBlank() }
                 ?: runCatching { SecureCookieStore(context).getCookies() }.getOrNull()
             val cookieHeader = effectiveCookieText?.let {
@@ -1615,7 +1751,7 @@ class YtDlpVideoExtractor(
             val hasDsUserId = !extractCookieValue(effectiveCookieText, "ds_user_id").isNullOrBlank()
 
             logBuilder.appendLine(
-                "IG extractor: shortcode=${shortcode ?: "none"}, isReel=$isReelUrl, sessionid=$hasSession, csrftoken=${!csrfToken.isNullOrBlank()}, ds_user_id=$hasDsUserId"
+                "IG extractor (anonymous-first): shortcode=${shortcode ?: "none"}, isReel=$isReelUrl, cookiesAvailable=${!cookieHeader.isNullOrBlank()}, sessionid=$hasSession, csrftoken=${!csrfToken.isNullOrBlank()}, ds_user_id=$hasDsUserId, priorAuthError=$priorAuthError"
             )
 
             val slides = mutableListOf<IgSlide>()
@@ -1633,7 +1769,9 @@ class YtDlpVideoExtractor(
                 if (isJson) {
                     put("Accept", "application/json")
                     put("X-Requested-With", "XMLHttpRequest")
-                    if (!csrfToken.isNullOrBlank()) put("X-CSRFToken", csrfToken)
+                    if (!authCookie.isNullOrBlank() && !csrfToken.isNullOrBlank()) {
+                        put("X-CSRFToken", csrfToken)
+                    }
                 } else {
                     put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 }
@@ -1646,8 +1784,7 @@ class YtDlpVideoExtractor(
                 authCookie: String?,
                 userAgent: String = browserUserAgent
             ): Boolean {
-                // Only record failure diagnostics from authenticated attempts when cookies exist
-                val trackFailure = authCookie != null || cookieHeader.isNullOrBlank()
+                val isAnon = authCookie.isNullOrBlank()
                 return runCatching {
                     val req = Request.Builder().url(endpointUrl).apply {
                         buildIgHeaders(authCookie, isJson = true, userAgent = userAgent)
@@ -1657,9 +1794,13 @@ class YtDlpVideoExtractor(
                         val finalUrl = resp.request.url.toString()
                         val redirectInfo = formatRedirectInfo(resp)
                         val redirectedToLogin = wasRedirectedToLogin(resp)
-                        if (trackFailure) {
-                            statusCodes.add(resp.code)
-                            if (redirectedToLogin) sawLoginRedirect = true
+                        statusCodes.add(resp.code)
+                        if (redirectedToLogin) {
+                            sawLoginRedirect = true
+                            if (isAnon) sawAnonAuthError = true
+                        }
+                        if (isAnon && (resp.code == 401 || resp.code == 403)) {
+                            sawAnonAuthError = true
                         }
                         val body = resp.body?.string()
                         if (redirectedToLogin) {
@@ -1669,7 +1810,9 @@ class YtDlpVideoExtractor(
                         if (!resp.isSuccessful || body.isNullOrBlank() || !body.trimStart().startsWith("{")) {
                             val errMsg = if (!body.isNullOrBlank() && body.trimStart().startsWith("{")) {
                                 runCatching { JSONObject(body).optString("message").take(200) }.getOrNull()
-                                    ?.takeIf { it.isNotBlank() }?.let { ", message=\"$it\"" }.orEmpty()
+                                    ?.takeIf { it.isNotBlank() }?.also { msg ->
+                                        if (isAnon && isAuthRequiredError(msg)) sawAnonAuthError = true
+                                    }?.let { ", message=\"$it\"" }.orEmpty()
                             } else ""
                             logBuilder.appendLine("IG $label skipped: HTTP ${resp.code}, finalUrl=$finalUrl$redirectInfo, len=${body?.length ?: 0}$errMsg")
                             return@use false
@@ -1687,7 +1830,9 @@ class YtDlpVideoExtractor(
                                 }
                                 val msgDetail = if ("message" in topKeys) {
                                     root.optString("message").take(200)
-                                        .takeIf { it.isNotBlank() }?.let { ", message=\"$it\"" }.orEmpty()
+                                        .takeIf { it.isNotBlank() }?.also { msg ->
+                                            if (isAnon && isAuthRequiredError(msg)) sawAnonAuthError = true
+                                        }?.let { ", message=\"$it\"" }.orEmpty()
                                 } else ""
                                 logBuilder.appendLine("IG $label had no media node (HTTP ${resp.code}, finalUrl=$finalUrl$redirectInfo, keys=[${topKeys.joinToString(",")}]${msgDetail})")
                                 return@use false
@@ -1704,27 +1849,35 @@ class YtDlpVideoExtractor(
                         false
                     }
                 }.onFailure {
-                    if (trackFailure) {
-                        lastErrorMsg = it.message ?: it.javaClass.simpleName
-                    }
+                    lastErrorMsg = it.message ?: it.javaClass.simpleName
                     logBuilder.appendLine("IG $label error: ${it.javaClass.simpleName}: ${it.message}")
                 }.getOrDefault(false)
             }
 
-            // 0. yt-dlp metadata dump (--ignore-no-formats-error) for photos & carousels
-            val (ytMetaSlides, ytMetaTitle) = tryYtDlpInstagramMetadataDump(
-                url = url,
-                jobDir = jobDir,
-                taskId = taskId,
-                effectiveCookieText = effectiveCookieText,
-                logBuilder = logBuilder
-            )
-            if (ytMetaSlides.isNotEmpty()) {
-                slides.addAll(ytMetaSlides)
-                if (!ytMetaTitle.isNullOrBlank()) postTitle = ytMetaTitle
+            // 0. yt-dlp metadata dump (--ignore-no-formats-error), ANONYMOUS FIRST (+ /p/ <-> /reel/)
+            val altUrl = alternateInstagramUrl(url)
+            val metaTargetUrls = buildList {
+                add(url)
+                if (altUrl != null && !altUrl.equals(url, ignoreCase = true)) add(altUrl)
+            }
+            for (metaUrl in metaTargetUrls) {
+                if (slides.isNotEmpty()) break
+                val (ytMetaSlides, ytMetaTitle, metaErr) = tryYtDlpInstagramMetadataDump(
+                    url = metaUrl,
+                    jobDir = jobDir,
+                    taskId = taskId,
+                    effectiveCookieText = null,
+                    logBuilder = logBuilder
+                )
+                if (ytMetaSlides.isNotEmpty()) {
+                    slides.addAll(ytMetaSlides)
+                    if (!ytMetaTitle.isNullOrBlank()) postTitle = ytMetaTitle
+                } else if (isAuthRequiredError(metaErr)) {
+                    sawAnonAuthError = true
+                }
             }
 
-            // 1. JSON API endpoints (authenticated first if cookies exist)
+            // 1. JSON API endpoints — ANONYMOUS FIRST across all endpoints
             if (slides.isEmpty()) {
                 val jsonEndpoints = buildList {
                     if (shortcode != null && isReelUrl) {
@@ -1746,13 +1899,10 @@ class YtDlpVideoExtractor(
                 }
                 for ((endpoint, label, ua) in jsonEndpoints) {
                     if (slides.isNotEmpty()) break
-                    if (tryJsonEndpoint(endpoint, label, cookieHeader, ua)) break
-                    if (!cookieHeader.isNullOrBlank() && tryJsonEndpoint(endpoint, "$label(no-cookie)", null, ua)) break
+                    if (tryJsonEndpoint(endpoint, "$label(anon)", null, ua)) break
                 }
-            }
 
-            // 2. HTML + /embed/captioned/ fallback (authenticated first, then cookie-free)
-            if (slides.isEmpty()) {
+                // 2. HTML + /embed/captioned/ fallback — ANONYMOUS FIRST, then cookies ONLY if auth error
                 val pages = buildList {
                     if (shortcode != null) {
                         if (isReelUrl) {
@@ -1766,16 +1916,10 @@ class YtDlpVideoExtractor(
                         add(cleanUrl)
                     }
                 }
-                val headerCandidates = buildList {
-                    if (!cookieHeader.isNullOrBlank()) add(cookieHeader)
-                    add(null)
-                }
 
-                for (authHeader in headerCandidates) {
-                    if (slides.isNotEmpty()) break
-                    val mode = if (authHeader != null) "auth" else "cookie-free"
-                    // Only record failure diagnostics from authenticated attempts when cookies exist
-                    val trackFailure = authHeader != null || cookieHeader.isNullOrBlank()
+                fun tryHtmlPages(authHeader: String?): Boolean {
+                    val mode = if (authHeader != null) "auth" else "anon"
+                    val isAnon = authHeader == null
                     for (page in pages) {
                         val req = Request.Builder().url(page).apply {
                             buildIgHeaders(authHeader, isJson = false).forEach { (k, v) -> header(k, v) }
@@ -1785,13 +1929,15 @@ class YtDlpVideoExtractor(
                                 val finalUrl = resp.request.url.toString()
                                 val redirectInfo = formatRedirectInfo(resp)
                                 val redirectedToLogin = wasRedirectedToLogin(resp)
-                                if (trackFailure) {
-                                    statusCodes.add(resp.code)
-                                    if (redirectedToLogin) sawLoginRedirect = true
-                                }
+                                statusCodes.add(resp.code)
                                 if (redirectedToLogin) {
+                                    sawLoginRedirect = true
+                                    if (isAnon) sawAnonAuthError = true
                                     logBuilder.appendLine("IG HTML skipped ($mode, $page): HTTP ${resp.code}, finalUrl=$finalUrl$redirectInfo (redirected to /accounts/login)")
                                     return@use null
+                                }
+                                if (isAnon && (resp.code == 401 || resp.code == 403)) {
+                                    sawAnonAuthError = true
                                 }
                                 if (!resp.isSuccessful) {
                                     logBuilder.appendLine("IG HTML skipped ($mode, $page): HTTP ${resp.code}, finalUrl=$finalUrl$redirectInfo")
@@ -1802,9 +1948,7 @@ class YtDlpVideoExtractor(
                                 body
                             }
                         }.onFailure {
-                            if (trackFailure) {
-                                lastErrorMsg = it.message ?: it.javaClass.simpleName
-                            }
+                            lastErrorMsg = it.message ?: it.javaClass.simpleName
                             logBuilder.appendLine("IG HTML error ($mode, $page): ${it.javaClass.simpleName}: ${it.message}")
                         }.getOrNull() ?: continue
 
@@ -1979,8 +2123,43 @@ class YtDlpVideoExtractor(
                             }
                         }
 
-                        if (slides.isNotEmpty()) break
+                        if (slides.isNotEmpty()) return true
                     }
+                    return false
+                }
+
+                if (slides.isEmpty()) {
+                    tryHtmlPages(null)
+                }
+
+                // 3. Authenticated fallback ONLY if anonymous failed specifically with auth/login/401/403
+                val allowAuthFallback = slides.isEmpty() &&
+                    !cookieHeader.isNullOrBlank() &&
+                    (sawAnonAuthError || sawLoginRedirect || 401 in statusCodes || 403 in statusCodes)
+                if (allowAuthFallback) {
+                    logBuilder.appendLine("IG anonymous extraction hit auth/login/401/403 — retrying with saved cookies.")
+                    val (ytAuthSlides, ytAuthTitle, _) = tryYtDlpInstagramMetadataDump(
+                        url = url,
+                        jobDir = jobDir,
+                        taskId = taskId,
+                        effectiveCookieText = effectiveCookieText,
+                        logBuilder = logBuilder
+                    )
+                    if (ytAuthSlides.isNotEmpty()) {
+                        slides.addAll(ytAuthSlides)
+                        if (!ytAuthTitle.isNullOrBlank()) postTitle = ytAuthTitle
+                    }
+                    if (slides.isEmpty()) {
+                        for ((endpoint, label, ua) in jsonEndpoints) {
+                            if (slides.isNotEmpty()) break
+                            if (tryJsonEndpoint(endpoint, "$label(auth)", cookieHeader, ua)) break
+                        }
+                    }
+                    if (slides.isEmpty()) {
+                        tryHtmlPages(cookieHeader)
+                    }
+                } else if (slides.isEmpty() && !cookieHeader.isNullOrBlank()) {
+                    logBuilder.appendLine("IG skipping authenticated fallback — anonymous failure was not auth/login/401/403.")
                 }
             }
 
@@ -2004,15 +2183,18 @@ class YtDlpVideoExtractor(
                 val ext = UrlUtils.inferExtensionFromUrl(slideUrl, defaultExt)
                 val suffix = if (idx == 0) "" else "_$idx"
                 val outFile = File(jobDir, "${taskId}${suffix}.$ext")
+                var anonCode: Int? = null
                 var authStatusRecorded = false
-                val ok = okHttpDownloadInstagramSlide(slideUrl, outFile, cookieHeader, logBuilder) { code ->
-                    authStatusRecorded = true
+                val ok = okHttpDownloadInstagramSlide(slideUrl, outFile, null, logBuilder) { code ->
+                    anonCode = code
                     slideStatusCodes.add(code)
-                } || (cookieHeader != null && okHttpDownloadInstagramSlide(slideUrl, outFile, null, logBuilder) { code ->
-                    if (!authStatusRecorded) {
-                        slideStatusCodes.add(code)
-                    }
-                })
+                } || (cookieHeader != null && (anonCode == 401 || anonCode == 403) &&
+                    okHttpDownloadInstagramSlide(slideUrl, outFile, cookieHeader, logBuilder) { code ->
+                        if (!authStatusRecorded) {
+                            authStatusRecorded = true
+                            slideStatusCodes.add(code)
+                        }
+                    })
                 if (ok) {
                     downloadedFiles.add(outFile)
                 } else {
@@ -2055,10 +2237,12 @@ class YtDlpVideoExtractor(
         taskId: String,
         effectiveCookieText: String?,
         logBuilder: StringBuilder
-    ): Pair<List<IgSlide>, String?> {
+    ): Triple<List<IgSlide>, String?, String?> {
         val slides = mutableListOf<IgSlide>()
         var extractedTitle: String? = null
+        var lastErrText: String? = null
         var tempCookieCopy: File? = null
+        val modeTag = if (!effectiveCookieText.isNullOrBlank()) "auth" else "anon"
         try {
             ensureInitialized()
             jobDir.mkdirs()
@@ -2078,7 +2262,7 @@ class YtDlpVideoExtractor(
                     addOption("--cookies", tempCookieCopy.absolutePath)
                 }
             }
-            val response = YoutubeDL.getInstance().execute(request, "${taskId}_igmeta")
+            val response = YoutubeDL.getInstance().execute(request, "${taskId}_igmeta_${modeTag}_${url.hashCode()}")
             val entries = mutableListOf<JSONObject>()
             response.out.lineSequence().forEach { rawLine ->
                 val line = rawLine.trim()
@@ -2184,20 +2368,24 @@ class YtDlpVideoExtractor(
                 }
             }
 
+            if (slides.isEmpty() && response.err.isNotBlank()) {
+                lastErrText = response.err.take(800)
+            }
             val errTail = if (slides.isEmpty() && response.err.isNotBlank()) {
                 " | err: ${response.err.take(400)}"
             } else ""
             logBuilder.appendLine(
-                "IG yt-dlp -j --ignore-no-formats-error returned ${entries.size} entry/entries, extracted ${slides.size} slide(s)$errTail"
+                "IG yt-dlp -j --ignore-no-formats-error ($modeTag) returned ${entries.size} entry/entries, extracted ${slides.size} slide(s)$errTail"
             )
         } catch (t: Throwable) {
+            lastErrText = t.message?.take(800)
             logBuilder.appendLine(
-                "IG yt-dlp -j --ignore-no-formats-error error: ${t.javaClass.simpleName}: ${t.message?.take(400)}"
+                "IG yt-dlp -j --ignore-no-formats-error ($modeTag) error: ${t.javaClass.simpleName}: ${t.message?.take(400)}"
             )
         } finally {
             runCatching { tempCookieCopy?.delete() }
         }
-        return slides to extractedTitle
+        return Triple(slides, extractedTitle, lastErrText)
     }
 
     private fun isAllowedIgMediaUrl(url: String): Boolean {
@@ -2894,10 +3082,9 @@ class YtDlpVideoExtractor(
         cookiesFile: File?
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
-            ensureInitialized()
             val isMusic = UrlUtils.isMusicYouTubeUrl(url)
             val listId = UrlUtils.extractYouTubePlaylistId(url)
-            if (listId != null && listId.startsWith("RD", ignoreCase = true)) {
+            if (UrlUtils.isRadioOrMixPlaylistId(listId)) {
                 throw ExtractorException("Mix/Radio playlists (RD*) are not supported", url)
             }
             val targetUrl = if (UrlUtils.isYouTubePlaylistUrl(url)) {
@@ -2905,6 +3092,8 @@ class YtDlpVideoExtractor(
             } else {
                 url.trim()
             }
+
+            ensureInitialized()
             val tempCookieCopy = cookiesFile?.takeIf { it.exists() && it.length() > 10L }?.let { src ->
                 runCatching {
                     val copy = File.createTempFile("rv_pl_", ".txt", context.cacheDir)
@@ -2921,6 +3110,7 @@ class YtDlpVideoExtractor(
                     addOption("--ignore-errors")
                     addOption("--no-warnings")
                     addOption("--no-check-certificates")
+                    addOption("--add-header", "Accept-Language:en-US,en;q=0.9")
                     addOption("--user-agent", browserUserAgent)
                     if (useCookies && tempCookieCopy != null) {
                         addOption("--cookies", tempCookieCopy.absolutePath)
@@ -2958,24 +3148,68 @@ class YtDlpVideoExtractor(
                 return urls.toList() to err
             }
 
-            try {
-                var lastErr = ""
-                if (tempCookieCopy != null) {
-                    val authAttempt = runCatching { runExpandAttempt(useCookies = true) }
-                    val authUrls = authAttempt.getOrNull()?.first.orEmpty()
-                    if (authUrls.isNotEmpty()) return@runCatching authUrls
-                    lastErr = authAttempt.getOrNull()?.second
-                        ?: authAttempt.exceptionOrNull()?.message.orEmpty()
+            fun tryOkHttpPlaylistHtmlFallback(playlistId: String): Pair<List<String>, String?> {
+                val htmlUrl = "https://www.youtube.com/playlist?list=$playlistId"
+                val desktopUa =
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                return runCatching {
+                    val req = Request.Builder()
+                        .url(htmlUrl)
+                        .header("User-Agent", desktopUa)
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            return@use emptyList<String>() to "OkHttp playlist HTTP ${resp.code}"
+                        }
+                        val html = resp.body?.string().orEmpty()
+                        val videoIds = UrlUtils.extractYouTubePlaylistVideoIdsFromHtml(html)
+                        if (videoIds.isNotEmpty()) {
+                            videoIds.map { "https://www.youtube.com/watch?v=$it" } to null
+                        } else {
+                            emptyList<String>() to "OkHttp HTML parser found 0 playlist entries"
+                        }
+                    }
+                }.getOrElse { err ->
+                    emptyList<String>() to "OkHttp playlist error: ${err.message ?: err.javaClass.simpleName}"
                 }
-                // Automatic retry without --cookies so public/anonymous playlists still expand
+            }
+
+            try {
+                // 1. Always try ANONYMOUS yt-dlp FIRST
                 val anonAttempt = runCatching { runExpandAttempt(useCookies = false) }
                 val anonUrls = anonAttempt.getOrNull()?.first.orEmpty()
                 if (anonUrls.isNotEmpty()) return@runCatching anonUrls
-                val finalErr = anonAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }
-                    ?: anonAttempt.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-                    ?: lastErr
-                val shortReason = cleanPlaylistErrorReason(finalErr)
-                throw ExtractorException(shortReason, finalErr.take(2000))
+                var lastErr = anonAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }
+                    ?: anonAttempt.exceptionOrNull()?.message.orEmpty()
+
+                // 2. Fall back to cookies ONLY on private/auth errors
+                if (tempCookieCopy != null && isAuthRequiredError(lastErr)) {
+                    val authAttempt = runCatching { runExpandAttempt(useCookies = true) }
+                    val authUrls = authAttempt.getOrNull()?.first.orEmpty()
+                    if (authUrls.isNotEmpty()) return@runCatching authUrls
+                    val authErr = authAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }
+                        ?: authAttempt.exceptionOrNull()?.message.orEmpty()
+                    if (authErr.isNotBlank()) lastErr = authErr
+                }
+
+                // 3. Lightweight native OkHttp HTML fallback ("Unable to recognize tab page" or 0 entries)
+                val shouldTryHtmlFallback = listId != null &&
+                    !UrlUtils.isRadioOrMixPlaylistId(listId) &&
+                    (lastErr.contains("Unable to recognize tab page", ignoreCase = true) ||
+                        lastErr.isBlank() ||
+                        anonUrls.isEmpty())
+                if (shouldTryHtmlFallback && listId != null) {
+                    val (htmlUrls, htmlErr) = tryOkHttpPlaylistHtmlFallback(listId)
+                    if (htmlUrls.isNotEmpty()) return@runCatching htmlUrls
+                    if (!htmlErr.isNullOrBlank()) {
+                        lastErr = if (lastErr.isBlank()) htmlErr else "$lastErr\n$htmlErr"
+                    }
+                }
+
+                val shortReason = cleanPlaylistErrorReason(lastErr)
+                throw ExtractorException(shortReason, lastErr.take(2000))
             } finally {
                 runCatching { tempCookieCopy?.delete() }
             }

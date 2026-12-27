@@ -21,5 +21,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ReelVault"
+rootProject.name = "OwnlyVault"
 include(":app")

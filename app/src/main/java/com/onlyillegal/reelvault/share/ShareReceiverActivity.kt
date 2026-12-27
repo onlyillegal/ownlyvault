@@ -267,6 +267,7 @@ class ShareReceiverActivity : ComponentActivity() {
         } else {
             category
         }
+        DirectShareHelper.reportUsed(appCtx, targetCategory, exportToGalleryOnly)
         app.downloadScheduler.enqueue(
             rawUrl = url,
             category = targetCategory,

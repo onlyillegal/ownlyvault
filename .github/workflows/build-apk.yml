@@ -118,23 +118,23 @@ jobs:
       - name: Copy verified APK for release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
-          cp "app/build/outputs/apk/debug/app-debug.apk" "ReelVault-build-${{ github.run_number }}.apk"
-          ls -lh "ReelVault-build-${{ github.run_number }}.apk"
+          cp "app/build/outputs/apk/debug/app-debug.apk" "OwnlyVault-build-${{ github.run_number }}.apk"
+          ls -lh "OwnlyVault-build-${{ github.run_number }}.apk"
 
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: "ReelVault Build #${{ github.run_number }}"
+          name: "OwnlyVault Build #${{ github.run_number }}"
           make_latest: "true"
           generate_release_notes: true
-          files: ReelVault-build-${{ github.run_number }}.apk
+          files: OwnlyVault-build-${{ github.run_number }}.apk
 
       - name: Upload signed debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: reel-vault-debug-apk
+          name: ownlyvault-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30

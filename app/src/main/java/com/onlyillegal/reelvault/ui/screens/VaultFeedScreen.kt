@@ -70,6 +70,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -337,11 +339,11 @@ fun VaultFeedScreen(
             val item = reels.getOrNull(realIndex) ?: return@VerticalPager
             val isCurrent = page == pagerState.currentPage
 
-            if (item.mediaType == MediaType.PHOTO) {
+            val slidePaths = remember(item.id, item.carouselPaths, item.localVideoPath) {
+                item.allMediaPaths()
+            }
+            if (item.mediaType == MediaType.PHOTO || slidePaths.size > 1) {
                 // Static photo or multi-slide (photo/video) carousel inside the unified vertical feed
-                val slidePaths = remember(item.id, item.carouselPaths, item.localVideoPath) {
-                    item.allMediaPaths()
-                }
                 if (slidePaths.size > 1) {
                     val carouselState = rememberPagerState(pageCount = { slidePaths.size })
                     val activeSlidePath = slidePaths.getOrNull(carouselState.currentPage)
@@ -410,94 +412,99 @@ fun VaultFeedScreen(
                         }
                     }
 
-                    HorizontalPager(
-                        state = carouselState,
-                        userScrollEnabled = zoomScale <= 1.02f,
-                        modifier = Modifier.fillMaxSize(),
-                        key = { sIdx -> "${item.id}_slide_$sIdx" }
-                    ) { sIdx ->
-                        val path = slidePaths.getOrNull(sIdx) ?: return@HorizontalPager
-                        val isVideoSlide = File(path).extension.lowercase() in videoSlideExts
-                        if (isVideoSlide && isCurrent && sIdx == carouselState.currentPage) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(VaultColors.PitchBlack),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        PlayerView(ctx).apply {
-                                            useController = false
-                                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                            setShutterBackgroundColor(android.graphics.Color.BLACK)
-                                            layoutParams = FrameLayout.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT
-                                            )
-                                            this.player = player.exoPlayer
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        HorizontalPager(
+                            state = carouselState,
+                            userScrollEnabled = zoomScale <= 1.02f,
+                            modifier = Modifier.fillMaxSize(),
+                            key = { sIdx -> "${item.id}_slide_$sIdx" }
+                        ) { sIdx ->
+                            val path = slidePaths.getOrNull(sIdx) ?: return@HorizontalPager
+                            val isVideoSlide = File(path).extension.lowercase() in videoSlideExts
+                            if (isVideoSlide && isCurrent && sIdx == carouselState.currentPage) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(VaultColors.PitchBlack),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            PlayerView(ctx).apply {
+                                                useController = false
+                                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                                layoutParams = FrameLayout.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                                this.player = player.exoPlayer
+                                            }
+                                        },
+                                        update = { view ->
+                                            view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                            if (view.player !== player.exoPlayer) view.player = player.exoPlayer
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            } else {
+                                ZoomablePhotoPage(
+                                    filePath = path,
+                                    pinchToZoomEnabled = pinchToZoomEnabled,
+                                    onZoomChanged = { zoomed ->
+                                        if (isCurrent && sIdx == carouselState.currentPage) {
+                                            zoomScale = if (zoomed) 2f else 1f
                                         }
                                     },
-                                    update = { view ->
-                                        view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                        if (view.player !== player.exoPlayer) view.player = player.exoPlayer
-                                    },
-                                    modifier = Modifier.fillMaxSize()
+                                    onSingleTap = {}
                                 )
                             }
-                        } else {
-                            ZoomablePhotoPage(
-                                filePath = path,
-                                pinchToZoomEnabled = pinchToZoomEnabled,
-                                onZoomChanged = { zoomed ->
-                                    if (isCurrent && sIdx == carouselState.currentPage) {
-                                        zoomScale = if (zoomed) 2f else 1f
-                                    }
-                                },
-                                onSingleTap = {}
-                            )
                         }
-                    }
 
-                    // Instagram-style carousel pagination dots (sliding window capped at 7 dots)
-                    val totalSlides = slidePaths.size
-                    val activeSlide = carouselState.currentPage.coerceIn(0, totalSlides - 1)
-                    val maxVisibleDots = 7
-                    val windowStart = if (totalSlides <= maxVisibleDots) {
-                        0
-                    } else {
-                        (activeSlide - maxVisibleDots / 2).coerceIn(0, totalSlides - maxVisibleDots)
-                    }
-                    val windowEnd = (windowStart + maxVisibleDots).coerceAtMost(totalSlides)
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 104.dp)
-                            .background(Color.Black.copy(alpha = 0.42f), CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        for (dotIdx in windowStart until windowEnd) {
-                            val isActive = dotIdx == activeSlide
-                            val isEdgeOverflow = totalSlides > maxVisibleDots && (
-                                (dotIdx == windowStart && windowStart > 0) ||
-                                    (dotIdx == windowEnd - 1 && windowEnd < totalSlides)
-                                )
-                            val dotSize = when {
-                                isActive -> 7.dp
-                                isEdgeOverflow -> 4.dp
-                                else -> 5.5.dp
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(dotSize)
-                                    .background(
-                                        if (isActive) Color.White else Color.White.copy(alpha = 0.38f),
-                                        CircleShape
+                        // Instagram-style carousel pagination dots (sliding window capped at 7 dots)
+                        // Wrapped in page-local BoxScope with explicit zIndex so dots never clip or hide behind media/dock
+                        val totalSlides = slidePaths.size
+                        val activeSlide = carouselState.currentPage.coerceIn(0, totalSlides - 1)
+                        val maxVisibleDots = 7
+                        val windowStart = if (totalSlides <= maxVisibleDots) {
+                            0
+                        } else {
+                            (activeSlide - maxVisibleDots / 2).coerceIn(0, totalSlides - maxVisibleDots)
+                        }
+                        val windowEnd = (windowStart + maxVisibleDots).coerceAtMost(totalSlides)
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .zIndex(10f)
+                                .navigationBarsPadding()
+                                .padding(bottom = 108.dp)
+                                .shadow(elevation = 4.dp, shape = CircleShape, clip = false)
+                                .background(Color.Black.copy(alpha = 0.56f), CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            for (dotIdx in windowStart until windowEnd) {
+                                val isActive = dotIdx == activeSlide
+                                val isEdgeOverflow = totalSlides > maxVisibleDots && (
+                                    (dotIdx == windowStart && windowStart > 0) ||
+                                        (dotIdx == windowEnd - 1 && windowEnd < totalSlides)
                                     )
-                            )
+                                val dotSize = when {
+                                    isActive -> 7.5.dp
+                                    isEdgeOverflow -> 4.dp
+                                    else -> 5.5.dp
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(dotSize)
+                                        .background(
+                                            if (isActive) Color.White else Color.White.copy(alpha = 0.42f),
+                                            CircleShape
+                                        )
+                                )
+                            }
                         }
                     }
                 } else {

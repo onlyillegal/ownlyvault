@@ -658,11 +658,19 @@ class YtDlpVideoExtractor(
             )
         }
 
-        // If yt-dlp saved photos directly (no video), treat them as full-res photos / carousel
+        // If yt-dlp saved photos directly (no video), treat them as full-res photos / carousel.
+        // On Instagram, --write-thumbnail converts the post thumbnail (often square-cropped og:image)
+        // to .jpg, so never treat it as a downloaded full-res photo; defer to tryInstagramFallback.
         val imageFiles = allFiles.filter {
             it.extension.lowercase() in imageExts && it.length() > 4096L
         }
         if (imageFiles.isNotEmpty()) {
+            if (isInstagram) {
+                logBuilder.appendLine(
+                    "Skipping ${imageFiles.size} yt-dlp image/thumbnail file(s) on Instagram — deferring to full-res Instagram extractor."
+                )
+                return null
+            }
             return ExtractedMedia(
                 mediaType = MediaType.PHOTO,
                 mediaFiles = imageFiles,
@@ -1657,6 +1665,12 @@ class YtDlpVideoExtractor(
         val media: ExtractedMedia?,
         val failureReason: String? = null
     )
+    private data class YtDlpIgMetaResult(
+        val slides: List<IgSlide>,
+        val title: String?,
+        val error: String?,
+        val usedThumbnailFallback: Boolean = false
+    )
 
     private suspend fun tryInstagramFallback(
         url: String,
@@ -1856,6 +1870,42 @@ class YtDlpVideoExtractor(
                 }.getOrDefault(false)
             }
 
+            // Last-resort fallbacks (used only when no full uncropped image/video URLs are found)
+            var ytThumbFallbackSlides: List<IgSlide> = emptyList()
+            var ytThumbFallbackTitle: String? = null
+            var ogFallbackSlides: List<IgSlide> = emptyList()
+            var ogFallbackTitle: String? = null
+
+            fun isBetterFallbackList(candidate: List<IgSlide>, current: List<IgSlide>): Boolean {
+                if (candidate.isEmpty()) return false
+                if (current.isEmpty()) return true
+                if (candidate.size != current.size) return candidate.size > current.size
+                val candCropped = candidate.count { !it.isVideo && InstagramImageSelector.hasCropSegment(it.url) }
+                val curCropped = current.count { !it.isVideo && InstagramImageSelector.hasCropSegment(it.url) }
+                return candCropped < curCropped
+            }
+
+            fun recordYtMetaResult(result: YtDlpIgMetaResult, isAnon: Boolean) {
+                if (result.slides.isNotEmpty()) {
+                    val hasCroppedPhoto = result.slides.any {
+                        !it.isVideo && InstagramImageSelector.hasCropSegment(it.url)
+                    }
+                    if (!result.usedThumbnailFallback && !hasCroppedPhoto) {
+                        slides.clear()
+                        slides.addAll(result.slides)
+                        if (!result.title.isNullOrBlank()) postTitle = result.title
+                    } else if (isBetterFallbackList(result.slides, ytThumbFallbackSlides)) {
+                        ytThumbFallbackSlides = result.slides
+                        if (!result.title.isNullOrBlank()) ytThumbFallbackTitle = result.title
+                        logBuilder.appendLine(
+                            "IG deferring ${result.slides.size} yt-dlp ${if (result.usedThumbnailFallback) "thumbnail" else "cropped"} slide(s) as last-resort fallback."
+                        )
+                    }
+                } else if (isAnon && isAuthRequiredError(result.error)) {
+                    sawAnonAuthError = true
+                }
+            }
+
             // 0. yt-dlp metadata dump (--ignore-no-formats-error), ANONYMOUS FIRST (+ /p/ <-> /reel/)
             val altUrl = alternateInstagramUrl(url)
             val metaTargetUrls = buildList {
@@ -1864,19 +1914,14 @@ class YtDlpVideoExtractor(
             }
             for (metaUrl in metaTargetUrls) {
                 if (slides.isNotEmpty()) break
-                val (ytMetaSlides, ytMetaTitle, metaErr) = tryYtDlpInstagramMetadataDump(
+                val ytMeta = tryYtDlpInstagramMetadataDump(
                     url = metaUrl,
                     jobDir = jobDir,
                     taskId = taskId,
                     effectiveCookieText = null,
                     logBuilder = logBuilder
                 )
-                if (ytMetaSlides.isNotEmpty()) {
-                    slides.addAll(ytMetaSlides)
-                    if (!ytMetaTitle.isNullOrBlank()) postTitle = ytMetaTitle
-                } else if (isAuthRequiredError(metaErr)) {
-                    sawAnonAuthError = true
-                }
+                recordYtMetaResult(ytMeta, isAnon = true)
             }
 
             // 1. JSON API endpoints — ANONYMOUS FIRST across all endpoints
@@ -1954,15 +1999,21 @@ class YtDlpVideoExtractor(
                             logBuilder.appendLine("IG HTML error ($mode, $page): ${it.javaClass.simpleName}: ${it.message}")
                         }.getOrNull() ?: continue
 
-                        val seenPaths = mutableSetOf<String>()
+                        val seenPathIndex = mutableMapOf<String, Int>()
 
                         fun addSlideUnique(rawUrl: String, isVideo: Boolean) {
                             val clean = rawUrl.unescapeJsonUrl()
                             if (!clean.startsWith("http")) return
                             if (!isVideo && !isAllowedIgMediaUrl(clean)) return
-                            val pathKey = runCatching { URI(clean).path }.getOrNull() ?: clean
-                            if (seenPaths.add(pathKey)) {
+                            val pathKey = InstagramImageSelector.canonicalPathKey(clean)
+                            val existingIdx = seenPathIndex[pathKey]
+                            if (existingIdx == null) {
+                                seenPathIndex[pathKey] = slides.size
                                 slides.add(IgSlide(clean, isVideo))
+                            } else if (!isVideo && !slides[existingIdx].isVideo &&
+                                InstagramImageSelector.isBetterUrl(clean, slides[existingIdx].url)
+                            ) {
+                                slides[existingIdx] = IgSlide(clean, isVideo = false)
                             }
                         }
 
@@ -1979,6 +2030,7 @@ class YtDlpVideoExtractor(
                                 !rawBlock.contains("edge_sidecar_to_children") &&
                                 !rawBlock.contains("image_versions2") &&
                                 !rawBlock.contains("video_versions") &&
+                                !rawBlock.contains("display_resources") &&
                                 !rawBlock.contains("display_url") &&
                                 !rawBlock.contains("display_uri")
                             ) {
@@ -2049,7 +2101,7 @@ class YtDlpVideoExtractor(
                             }
                         }
 
-                        // C. Fallback regex extraction preserving slide order (videos + full-res images)
+                        // C. Fallback regex extraction preserving slide order (videos + full-res uncropped images)
                         if (slides.isEmpty()) {
                             Regex(""""video_url"\s*:\s*"(https?:[^"]+)"""").findAll(html).forEach { m ->
                                 addSlideUnique(m.groupValues[1], isVideo = true)
@@ -2059,36 +2111,48 @@ class YtDlpVideoExtractor(
                             displayUrlMatches.forEach { m ->
                                 addSlideUnique(m.groupValues[1], isVideo = false)
                             }
-                            if (displayUrlMatches.isEmpty()) {
+
+                            val urlRegex = Regex(""""(?:src|url)"\s*:\s*"(https?:[^"]+)"""")
+                            val widthRegex = Regex(""""(?:config_width|width)"\s*:\s*(\d+)""")
+                            val heightRegex = Regex(""""(?:config_height|height)"\s*:\s*(\d+)""")
+
+                            // Extract best uncropped image from each display_resources array (upgrades cropped/smaller display_url siblings)
+                            for (resBody in InstagramImageSelector.extractJsonArrayBodies(html, "display_resources")) {
+                                val cands = Regex("""\{([^}]+)\}""").findAll(resBody).mapNotNull { objMatch ->
+                                    val objText = objMatch.groupValues[1]
+                                    val rawUrl = urlRegex.find(objText)?.groupValues?.getOrNull(1) ?: return@mapNotNull null
+                                    val cleanUrl = rawUrl.unescapeJsonUrl()
+                                    val w = widthRegex.find(objText)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                                    val h = heightRegex.find(objText)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                                    InstagramImageSelector.ImageCandidate(cleanUrl, w, h)
+                                }.toList()
+                                InstagramImageSelector.pickBest(cands)?.let { bestUrl ->
+                                    addSlideUnique(bestUrl, isVideo = false)
+                                }
+                            }
+
+                            if (slides.none { !it.isVideo }) {
                                 Regex(""""display_uri"\s*:\s*"(https?:[^"]+)"""").findAll(html).forEach { m ->
                                     addSlideUnique(m.groupValues[1], isVideo = false)
                                 }
                             }
-                            if (slides.isEmpty()) {
-                                val urlRegex = Regex(""""url"\s*:\s*"(https?:[^"]+)"""")
-                                val widthRegex = Regex(""""width"\s*:\s*(\d+)""")
-                                val heightRegex = Regex(""""height"\s*:\s*(\d+)""")
-                                for (candidatesBody in extractCandidateArrayBodies(html)) {
-                                    var bestUrl: String? = null
-                                    var bestArea = -1L
-                                    for (objMatch in Regex("""\{([^}]+)\}""").findAll(candidatesBody)) {
+
+                            val needsCandidateScan = slides.isEmpty() ||
+                                slides.any { !it.isVideo && InstagramImageSelector.hasCropSegment(it.url) }
+                            if (needsCandidateScan) {
+                                for (candidatesBody in InstagramImageSelector.extractJsonArrayBodies(html, "candidates")) {
+                                    val cands = Regex("""\{([^}]+)\}""").findAll(candidatesBody).mapNotNull { objMatch ->
                                         val objText = objMatch.groupValues[1]
-                                        val rawUrl = urlRegex.find(objText)?.groupValues?.getOrNull(1) ?: continue
+                                        val rawUrl = urlRegex.find(objText)?.groupValues?.getOrNull(1) ?: return@mapNotNull null
                                         val cleanUrl = rawUrl.unescapeJsonUrl()
-                                        if (!isAllowedIgMediaUrl(cleanUrl)) continue
                                         val w = widthRegex.find(objText)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
                                         val h = heightRegex.find(objText)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-                                        val area = w * h
-                                        if (bestUrl == null || area > bestArea) {
-                                            bestArea = area
-                                            bestUrl = cleanUrl
-                                        }
-                                    }
-                                    if (bestUrl == null) {
-                                        bestUrl = urlRegex.findAll(candidatesBody)
+                                        InstagramImageSelector.ImageCandidate(cleanUrl, w, h)
+                                    }.toList()
+                                    val bestUrl = InstagramImageSelector.pickBest(cands)
+                                        ?: urlRegex.findAll(candidatesBody)
                                             .map { it.groupValues[1].unescapeJsonUrl() }
                                             .firstOrNull { isAllowedIgMediaUrl(it) }
-                                    }
                                     if (bestUrl != null) addSlideUnique(bestUrl, isVideo = false)
                                 }
                             }
@@ -2099,29 +2163,29 @@ class YtDlpVideoExtractor(
                                 )
                                 for (pattern in srcsetPatterns) {
                                     pattern.findAll(html).forEach { m ->
-                                        val best = m.groupValues[1]
-                                            .replace("&amp;", "&")
-                                            .split(",")
-                                            .mapNotNull { part ->
-                                                val tokens = part.trim().split(Regex("\\s+"))
-                                                val u = tokens.firstOrNull() ?: return@mapNotNull null
-                                                val w = tokens.getOrNull(1)?.removeSuffix("w")?.toIntOrNull() ?: 0
-                                                u to w
-                                            }
-                                            .maxByOrNull { it.second }
-                                            ?.first
-                                        if (best != null) addSlideUnique(best, isVideo = false)
+                                        InstagramImageSelector.pickBestFromSrcset(m.groupValues[1])
+                                            ?.let { addSlideUnique(it, isVideo = false) }
                                     }
                                     if (slides.isNotEmpty()) break
                                 }
                             }
+                            // Only record og:image as a last-resort fallback — do NOT let it short-circuit
+                            // other HTML pages, JSON endpoints, or authenticated extraction.
                             if (slides.isEmpty()) {
                                 val ogRegex = Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                                 val ogReversedRegex = Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""", RegexOption.IGNORE_CASE)
-                                val ogUrl = ogRegex.find(html)?.groupValues?.getOrNull(1)
-                                    ?: ogReversedRegex.find(html)?.groupValues?.getOrNull(1)
-                                ogUrl?.replace("&amp;", "&")
-                                    ?.let { addSlideUnique(it, isVideo = false) }
+                                val ogUrl = (ogRegex.find(html)?.groupValues?.getOrNull(1)
+                                    ?: ogReversedRegex.find(html)?.groupValues?.getOrNull(1))
+                                    ?.replace("&amp;", "&")
+                                    ?.unescapeJsonUrl()
+                                    ?.takeIf { isAllowedIgMediaUrl(it) }
+                                if (ogUrl != null) {
+                                    val ogCandidate = listOf(IgSlide(ogUrl, isVideo = false))
+                                    if (isBetterFallbackList(ogCandidate, ogFallbackSlides)) {
+                                        ogFallbackSlides = ogCandidate
+                                        logBuilder.appendLine("IG deferring og:image as last-resort fallback ($page)")
+                                    }
+                                }
                             }
                         }
 
@@ -2140,17 +2204,14 @@ class YtDlpVideoExtractor(
                     (sawAnonAuthError || sawLoginRedirect || 401 in statusCodes || 403 in statusCodes)
                 if (allowAuthFallback) {
                     logBuilder.appendLine("IG anonymous extraction hit auth/login/401/403 — retrying with saved cookies.")
-                    val (ytAuthSlides, ytAuthTitle, _) = tryYtDlpInstagramMetadataDump(
+                    val ytAuthMeta = tryYtDlpInstagramMetadataDump(
                         url = url,
                         jobDir = jobDir,
                         taskId = taskId,
                         effectiveCookieText = effectiveCookieText,
                         logBuilder = logBuilder
                     )
-                    if (ytAuthSlides.isNotEmpty()) {
-                        slides.addAll(ytAuthSlides)
-                        if (!ytAuthTitle.isNullOrBlank()) postTitle = ytAuthTitle
-                    }
+                    recordYtMetaResult(ytAuthMeta, isAnon = false)
                     if (slides.isEmpty()) {
                         for ((endpoint, label, ua) in jsonEndpoints) {
                             if (slides.isNotEmpty()) break
@@ -2163,6 +2224,20 @@ class YtDlpVideoExtractor(
                 } else if (slides.isEmpty() && !cookieHeader.isNullOrBlank()) {
                     logBuilder.appendLine("IG skipping authenticated fallback — anonymous failure was not auth/login/401/403.")
                 }
+            }
+
+            // Last resort: fall back to yt-dlp thumbnail or og:image only if NO full image URLs were found
+            if (slides.isEmpty() && (ytThumbFallbackSlides.isNotEmpty() || ogFallbackSlides.isNotEmpty())) {
+                val chosenSlides = if (isBetterFallbackList(ogFallbackSlides, ytThumbFallbackSlides)) {
+                    ogFallbackSlides
+                } else {
+                    if (!ytThumbFallbackTitle.isNullOrBlank()) postTitle = ytThumbFallbackTitle
+                    ytThumbFallbackSlides
+                }
+                slides.addAll(chosenSlides)
+                logBuilder.appendLine(
+                    "IG falling back to last-resort thumbnail/og:image (${slides.size} slide(s))."
+                )
             }
 
             if (slides.isEmpty()) {
@@ -2239,10 +2314,11 @@ class YtDlpVideoExtractor(
         taskId: String,
         effectiveCookieText: String?,
         logBuilder: StringBuilder
-    ): Triple<List<IgSlide>, String?, String?> {
+    ): YtDlpIgMetaResult {
         val slides = mutableListOf<IgSlide>()
         var extractedTitle: String? = null
         var lastErrText: String? = null
+        var usedThumbnailFallback = false
         var tempCookieCopy: File? = null
         val modeTag = if (!effectiveCookieText.isNullOrBlank()) "auth" else "anon"
         try {
@@ -2290,7 +2366,7 @@ class YtDlpVideoExtractor(
                     }
                 }
 
-                // Prefer a real video format (vcodec != "none", direct mp4 URL starting with http)
+                // 1. Prefer a real video format (vcodec != "none", direct mp4 URL starting with http)
                 var bestCombinedVideoUrl: String? = null
                 var bestCombinedArea = -1L
                 var bestMp4VideoUrl: String? = null
@@ -2347,26 +2423,23 @@ class YtDlpVideoExtractor(
                     continue
                 }
 
-                // Otherwise pick highest-resolution photo from thumbnails, falling back to thumbnail
-                var bestThumbUrl: String? = null
-                var bestThumbArea = -1L
-                val thumbs = entry.optJSONArray("thumbnails")
-                if (thumbs != null) {
-                    for (i in 0 until thumbs.length()) {
-                        val t = thumbs.optJSONObject(i) ?: continue
-                        val u = t.optString("url").unescapeJsonUrl()
-                        if (!u.startsWith("http")) continue
-                        val area = t.optLong("width", 0L) * t.optLong("height", 0L)
-                        if (bestThumbUrl == null || area > bestThumbArea) {
-                            bestThumbArea = area
-                            bestThumbUrl = u
-                        }
-                    }
+                // 2. Check full-res uncropped image URLs in formats / url / raw IG fields before thumbnails
+                val fullImageUrl = InstagramImageSelector.pickBestFullImageFromYtDlpEntry(
+                    entry = entry,
+                    imageExts = imageExts
+                ) { it.unescapeJsonUrl() }
+                if (fullImageUrl != null) {
+                    slides.add(IgSlide(fullImageUrl, isVideo = false))
+                    continue
                 }
-                val photoUrl = bestThumbUrl
-                    ?: entry.optString("thumbnail").unescapeJsonUrl().takeIf { it.startsWith("http") }
-                if (photoUrl != null) {
-                    slides.add(IgSlide(photoUrl, isVideo = false))
+
+                // 3. Last resort: best uncropped thumbnail from thumbnails/thumbnail
+                val thumbUrl = InstagramImageSelector.pickBestThumbnailFromYtDlpEntry(entry) {
+                    it.unescapeJsonUrl()
+                }
+                if (thumbUrl != null) {
+                    usedThumbnailFallback = true
+                    slides.add(IgSlide(thumbUrl, isVideo = false))
                 }
             }
 
@@ -2376,8 +2449,9 @@ class YtDlpVideoExtractor(
             val errTail = if (slides.isEmpty() && response.err.isNotBlank()) {
                 " | err: ${response.err.take(400)}"
             } else ""
+            val srcTag = if (usedThumbnailFallback) " (thumbnail-fallback)" else ""
             logBuilder.appendLine(
-                "IG yt-dlp -j --ignore-no-formats-error ($modeTag) returned ${entries.size} entry/entries, extracted ${slides.size} slide(s)$errTail"
+                "IG yt-dlp -j --ignore-no-formats-error ($modeTag) returned ${entries.size} entry/entries, extracted ${slides.size} slide(s)$srcTag$errTail"
             )
         } catch (t: Throwable) {
             lastErrText = t.message?.take(800)
@@ -2387,23 +2461,23 @@ class YtDlpVideoExtractor(
         } finally {
             runCatching { tempCookieCopy?.delete() }
         }
-        return Triple(slides, extractedTitle, lastErrText)
+        return YtDlpIgMetaResult(
+            slides = slides,
+            title = extractedTitle,
+            error = lastErrText,
+            usedThumbnailFallback = usedThumbnailFallback
+        )
     }
 
-    private fun isAllowedIgMediaUrl(url: String): Boolean {
-        if (!url.startsWith("http")) return false
-        return !(url.contains("profile_pic") ||
-            url.contains("s150x150") ||
-            url.contains("s240x240") ||
-            url.contains("s320x320") ||
-            url.contains("static.cdninstagram.com"))
-    }
+    private fun isAllowedIgMediaUrl(url: String): Boolean =
+        InstagramImageSelector.isAllowedMediaUrl(url)
 
     private fun isInstagramMediaNode(obj: JSONObject): Boolean {
         return obj.has("carousel_media") ||
             obj.has("edge_sidecar_to_children") ||
             obj.has("image_versions2") ||
             obj.has("video_versions") ||
+            obj.has("display_resources") ||
             obj.has("display_url") ||
             obj.has("display_uri")
     }
@@ -2473,42 +2547,6 @@ class YtDlpVideoExtractor(
         return null
     }
 
-    private fun extractCandidateArrayBodies(html: String): List<String> {
-        val result = mutableListOf<String>()
-        val keyRegex = Regex(""""candidates"\s*:\s*\[""")
-        for (match in keyRegex.findAll(html)) {
-            val startIdx = match.range.last + 1
-            var depth = 1
-            var inString = false
-            var escape = false
-            var i = startIdx
-            val limit = minOf(html.length, startIdx + 50_000)
-            while (i < limit && depth > 0) {
-                val ch = html[i]
-                if (inString) {
-                    if (escape) {
-                        escape = false
-                    } else if (ch == '\\') {
-                        escape = true
-                    } else if (ch == '"') {
-                        inString = false
-                    }
-                } else {
-                    when (ch) {
-                        '"' -> inString = true
-                        '[' -> depth++
-                        ']' -> depth--
-                    }
-                }
-                i++
-            }
-            if (depth == 0) {
-                result.add(html.substring(startIdx, i - 1))
-            }
-        }
-        return result
-    }
-
     private fun parseInstagramMediaObject(media: JSONObject): Pair<List<IgSlide>, String> {
         val slides = mutableListOf<IgSlide>()
         val title = media.optJSONObject("edge_media_to_caption")
@@ -2517,11 +2555,11 @@ class YtDlpVideoExtractor(
             ?: media.optJSONObject("caption")?.optString("text")?.take(100)
             ?: "Instagram post"
 
-        fun cleanImgUrl(raw: String?): String? =
-            raw?.unescapeJsonUrl()?.takeIf { isAllowedIgMediaUrl(it) }
-
         fun cleanVidUrl(raw: String?): String? =
             raw?.unescapeJsonUrl()?.takeIf { it.startsWith("http") }
+
+        fun bestFullImg(obj: JSONObject): String? =
+            InstagramImageSelector.pickBestFullImageFromMediaJson(obj) { it.unescapeJsonUrl() }
 
         // 1. Mobile/web carousel_media array (exact order, preserves mixed video + photo slides)
         val carousel = media.optJSONArray("carousel_media")
@@ -2533,10 +2571,7 @@ class YtDlpVideoExtractor(
                 if (vidUrl != null) {
                     slides.add(IgSlide(vidUrl, isVideo = true))
                 } else {
-                    val imgUrl = pickBestIgCandidateUrl(slideObj)
-                        ?: cleanImgUrl(slideObj.optString("display_url"))
-                        ?: cleanImgUrl(slideObj.optString("display_uri"))
-                    if (imgUrl != null) slides.add(IgSlide(imgUrl, isVideo = false))
+                    bestFullImg(slideObj)?.let { slides.add(IgSlide(it, isVideo = false)) }
                 }
             }
             return slides to title
@@ -2552,10 +2587,7 @@ class YtDlpVideoExtractor(
                 if (vidUrl != null) {
                     slides.add(IgSlide(vidUrl, isVideo = true))
                 } else {
-                    val imgUrl = cleanImgUrl(node.optString("display_url"))
-                        ?: cleanImgUrl(node.optString("display_uri"))
-                        ?: pickBestIgCandidateUrl(node)
-                    if (imgUrl != null) slides.add(IgSlide(imgUrl, isVideo = false))
+                    bestFullImg(node)?.let { slides.add(IgSlide(it, isVideo = false)) }
                 }
             }
             return slides to title
@@ -2567,10 +2599,7 @@ class YtDlpVideoExtractor(
         if (singleVideo != null) {
             slides.add(IgSlide(singleVideo, isVideo = true))
         } else {
-            val singleImg = pickBestIgCandidateUrl(media)
-                ?: cleanImgUrl(media.optString("display_url"))
-                ?: cleanImgUrl(media.optString("display_uri"))
-            if (singleImg != null) slides.add(IgSlide(singleImg, isVideo = false))
+            bestFullImg(media)?.let { slides.add(IgSlide(it, isVideo = false)) }
         }
         return slides to title
     }
@@ -2654,23 +2683,6 @@ class YtDlpVideoExtractor(
             }
         }
         return null
-    }
-
-    private fun pickBestIgCandidateUrl(obj: JSONObject): String? {
-        val candidates = obj.optJSONObject("image_versions2")?.optJSONArray("candidates") ?: return null
-        var bestUrl: String? = null
-        var bestArea = -1L
-        for (i in 0 until candidates.length()) {
-            val c = candidates.optJSONObject(i) ?: continue
-            val u = c.optString("url").unescapeJsonUrl()
-            if (!isAllowedIgMediaUrl(u)) continue
-            val area = c.optLong("width", 0L) * c.optLong("height", 0L)
-            if (bestUrl == null || area > bestArea) {
-                bestArea = area
-                bestUrl = u
-            }
-        }
-        return bestUrl
     }
 
     private fun executeYtDlpAudioAttempt(

@@ -58,7 +58,7 @@ class UrlUtilsTest {
                 {"playlistVideoRenderer":{"videoId":"dQw4w9WgXcQ","title":{"runs":[{"text":"Track 1"}]}}},
                 {"playlistVideoRenderer":{"videoId":"9bZkp7q19f0","title":{"runs":[{"text":"Track 2"}]}}},
                 {"playlistVideoRenderer":{"videoId":"dQw4w9WgXcQ","title":{"runs":[{"text":"Duplicate"}]}}},
-                {"playlistVideoRenderer":{"videoId":"3JZ_D3ELwOQ","title":{"runs":[{"text":"Track 3"}]}}}
+                {"playlistPanelVideoRenderer":{"videoId":"3JZ_D3ELwOQ","title":{"simpleText":"Track 3"}}}
             ]}}]}}]}}}]}}};</script>
             <script>var other = {"videoId":"IGNORED0001"};</script>
             </body></html>

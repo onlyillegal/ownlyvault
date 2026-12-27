@@ -100,26 +100,31 @@ object UrlUtils {
 
     /**
      * Extracts ordered, unique 11-character YouTube video IDs from playlist page HTML
-     * by scanning ytInitialData for playlistVideoRenderer (falling back to playlistPanelVideoRenderer).
+     * by scanning ytInitialData for both playlistVideoRenderer and playlistPanelVideoRenderer.
      */
     fun extractYouTubePlaylistVideoIdsFromHtml(html: String): List<String> {
         if (html.isBlank()) return emptyList()
-        val dataScope = extractYtInitialDataSlice(html) ?: html
+        val dataScope = extractYtInitialDataJson(html) ?: html
         val orderedIds = LinkedHashSet<String>()
 
         collectRendererVideoIds(dataScope, "playlistVideoRenderer", orderedIds)
-        if (orderedIds.isEmpty()) {
-            collectRendererVideoIds(dataScope, "playlistPanelVideoRenderer", orderedIds)
-        }
+        collectRendererVideoIds(dataScope, "playlistPanelVideoRenderer", orderedIds)
         return orderedIds.toList()
     }
 
     private val VIDEO_ID_REGEX = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
 
-    private fun extractYtInitialDataSlice(html: String): String? {
+    /**
+     * Extracts the balanced ytInitialData JSON object substring from a YouTube HTML page, if present.
+     */
+    fun extractYtInitialDataJson(html: String): String? {
         val markerRegex = Regex("""(?:var\s+ytInitialData|window\["ytInitialData"\]|ytInitialData)\s*=\s*\{""")
         val match = markerRegex.find(html) ?: return null
         val startBrace = match.range.last
+        val endBrace = findBalancedObjectEnd(html, startBrace, maxLength = 5_000_000)
+        if (endBrace > startBrace) {
+            return html.substring(startBrace, endBrace + 1)
+        }
         val endScript = html.indexOf("</script>", startIndex = startBrace)
         val limit = if (endScript > startBrace) endScript else minOf(html.length, startBrace + 5_000_000)
         return html.substring(startBrace, limit)

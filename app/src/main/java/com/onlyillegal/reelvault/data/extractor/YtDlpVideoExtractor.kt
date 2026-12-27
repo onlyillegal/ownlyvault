@@ -10,8 +10,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -3093,7 +3095,6 @@ class YtDlpVideoExtractor(
                 url.trim()
             }
 
-            ensureInitialized()
             val tempCookieCopy = cookiesFile?.takeIf { it.exists() && it.length() > 10L }?.let { src ->
                 runCatching {
                     val copy = File.createTempFile("rv_pl_", ".txt", context.cacheDir)
@@ -3102,7 +3103,122 @@ class YtDlpVideoExtractor(
                 }.getOrNull()
             }
 
+            val videoIdPattern = Regex("""^[A-Za-z0-9_-]{11}$""")
+            val innerTubeSkipKeys = setOf(
+                "shelfRenderer",
+                "horizontalCardListRenderer",
+                "reelShelfRenderer",
+                "richShelfRenderer",
+                "secondaryResults",
+                "watchNextSecondaryResultsRenderer",
+                "compactVideoRenderer",
+                "compactPlaylistRenderer",
+                "gridVideoRenderer",
+                "gridPlaylistRenderer",
+                "videoCardRenderer",
+                "relatedChipCloudRenderer",
+                "endscreen",
+                "playerOverlayAutoplayRenderer",
+                "sidebar",
+                "header",
+                "microformat",
+                "topbar",
+                "guide",
+                "frameworkUpdates",
+                "trackingParams",
+                "loggingContext",
+                "engagementPanels",
+                "continuationItemRenderer",
+                "menu",
+                "contextMenu",
+                "thumbnail",
+                "accessibility",
+                "badges"
+            )
+
+            fun addValidVideoId(rawId: String?, out: LinkedHashSet<String>) {
+                val id = rawId?.trim().orEmpty()
+                if (videoIdPattern.matches(id)) {
+                    out.add(id)
+                }
+            }
+
+            fun collectInnerTubeVideoIds(
+                node: Any?,
+                targetPlaylistId: String?,
+                includeWatchEndpoint: Boolean,
+                out: LinkedHashSet<String>,
+                depth: Int = 0
+            ) {
+                if (node == null || depth > 40) return
+                when (node) {
+                    is JSONObject -> {
+                        node.optJSONObject("playlistVideoRenderer")?.let { renderer ->
+                            addValidVideoId(renderer.optString("videoId"), out)
+                        }
+                        node.optJSONObject("playlistPanelVideoRenderer")?.let { renderer ->
+                            addValidVideoId(renderer.optString("videoId"), out)
+                        }
+                        if (includeWatchEndpoint) {
+                            node.optJSONObject("watchEndpoint")?.let { ep ->
+                                val epPlaylistId = ep.optString("playlistId").trim()
+                                val matchesTarget = targetPlaylistId.isNullOrBlank() ||
+                                    epPlaylistId.isBlank() ||
+                                    epPlaylistId.equals(targetPlaylistId, ignoreCase = true)
+                                if (matchesTarget) {
+                                    addValidVideoId(ep.optString("videoId"), out)
+                                }
+                            }
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            if (key in innerTubeSkipKeys) continue
+                            collectInnerTubeVideoIds(
+                                node = node.opt(key),
+                                targetPlaylistId = targetPlaylistId,
+                                includeWatchEndpoint = includeWatchEndpoint,
+                                out = out,
+                                depth = depth + 1
+                            )
+                        }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) {
+                            collectInnerTubeVideoIds(
+                                node = node.opt(i),
+                                targetPlaylistId = targetPlaylistId,
+                                includeWatchEndpoint = includeWatchEndpoint,
+                                out = out,
+                                depth = depth + 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            fun extractPlaylistIdsFromJsonObject(root: JSONObject, targetPlaylistId: String?): List<String> {
+                val ordered = LinkedHashSet<String>()
+                // Strict pass: exact playlist item renderers in document order
+                collectInnerTubeVideoIds(
+                    node = root,
+                    targetPlaylistId = targetPlaylistId,
+                    includeWatchEndpoint = false,
+                    out = ordered
+                )
+                if (ordered.isNotEmpty()) return ordered.toList()
+                // Broad pass: also gather watchEndpoint.videoId (e.g. YT Music / newer InnerTube layouts)
+                collectInnerTubeVideoIds(
+                    node = root,
+                    targetPlaylistId = targetPlaylistId,
+                    includeWatchEndpoint = true,
+                    out = ordered
+                )
+                return ordered.toList()
+            }
+
             fun runExpandAttempt(useCookies: Boolean): Pair<List<String>, String> {
+                ensureInitialized()
                 val request = YoutubeDLRequest(targetUrl).apply {
                     addOption("--flat-playlist")
                     addOption("--dump-single-json")
@@ -3148,86 +3264,166 @@ class YtDlpVideoExtractor(
                 return urls.toList() to err
             }
 
+            val desktopUa =
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+            fun tryInnerTubeBrowsePlaylist(playlistId: String): Pair<List<String>, String?> {
+                val browseId = if (playlistId.startsWith("VL", ignoreCase = true)) {
+                    playlistId
+                } else {
+                    "VL$playlistId"
+                }
+                val payload = JSONObject()
+                    .put(
+                        "context",
+                        JSONObject().put(
+                            "client",
+                            JSONObject()
+                                .put("clientName", "WEB")
+                                .put("clientVersion", "2.20250101.00.00")
+                                .put("hl", "en")
+                                .put("gl", "US")
+                        )
+                    )
+                    .put("browseId", browseId)
+                    .toString()
+
+                return runCatching {
+                    val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val req = Request.Builder()
+                        .url("https://www.youtube.com/youtubei/v1/browse")
+                        .post(body)
+                        .header("User-Agent", desktopUa)
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Accept", "application/json")
+                        .header("Origin", "https://www.youtube.com")
+                        .header("Referer", "https://www.youtube.com/playlist?list=$playlistId")
+                        .header("Cookie", "CONSENT=YES+cb")
+                        .build()
+
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            return@use emptyList<String>() to "HTTP ${resp.code}"
+                        }
+                        val respText = resp.body?.string().orEmpty()
+                        if (respText.isBlank()) {
+                            return@use emptyList<String>() to "empty response"
+                        }
+                        val root = JSONObject(respText)
+                        val ids = extractPlaylistIdsFromJsonObject(root, playlistId)
+                        if (ids.isNotEmpty()) {
+                            ids.map { "https://www.youtube.com/watch?v=$it" } to null
+                        } else {
+                            emptyList<String>() to "0 entries found"
+                        }
+                    }
+                }.getOrElse { err ->
+                    emptyList<String>() to (err.message ?: err.javaClass.simpleName)
+                }
+            }
+
             fun tryOkHttpPlaylistHtmlFallback(playlistId: String): Pair<List<String>, String?> {
                 val htmlUrl = "https://www.youtube.com/playlist?list=$playlistId"
-                val desktopUa =
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                 return runCatching {
                     val req = Request.Builder()
                         .url(htmlUrl)
                         .header("User-Agent", desktopUa)
                         .header("Accept-Language", "en-US,en;q=0.9")
                         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                        .header("Cookie", "CONSENT=YES+cb")
                         .build()
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
-                            return@use emptyList<String>() to "OkHttp playlist HTTP ${resp.code}"
+                            return@use emptyList<String>() to "HTTP ${resp.code}"
                         }
                         val html = resp.body?.string().orEmpty()
-                        val videoIds = UrlUtils.extractYouTubePlaylistVideoIdsFromHtml(html)
-                        if (videoIds.isNotEmpty()) {
-                            videoIds.map { "https://www.youtube.com/watch?v=$it" } to null
-                        } else {
-                            emptyList<String>() to "OkHttp HTML parser found 0 playlist entries"
+                        val regexIds = UrlUtils.extractYouTubePlaylistVideoIdsFromHtml(html)
+                        if (regexIds.isNotEmpty()) {
+                            return@use regexIds.map { "https://www.youtube.com/watch?v=$it" } to null
                         }
+                        // Secondary HTML parse: walk ytInitialData JSON tree for watchEndpoint/renderers
+                        val jsonStr = UrlUtils.extractYtInitialDataJson(html)
+                        if (!jsonStr.isNullOrBlank()) {
+                            val jsonIds = runCatching {
+                                extractPlaylistIdsFromJsonObject(JSONObject(jsonStr), playlistId)
+                            }.getOrDefault(emptyList())
+                            if (jsonIds.isNotEmpty()) {
+                                return@use jsonIds.map { "https://www.youtube.com/watch?v=$it" } to null
+                            }
+                        }
+                        emptyList<String>() to "0 entries found"
                     }
                 }.getOrElse { err ->
-                    emptyList<String>() to "OkHttp playlist error: ${err.message ?: err.javaClass.simpleName}"
+                    emptyList<String>() to (err.message ?: err.javaClass.simpleName)
                 }
             }
+
+            val stageSummaries = mutableListOf<String>()
+            val logLines = mutableListOf<String>()
 
             try {
                 // 1. Always try ANONYMOUS yt-dlp FIRST
                 val anonAttempt = runCatching { runExpandAttempt(useCookies = false) }
                 val anonUrls = anonAttempt.getOrNull()?.first.orEmpty()
                 if (anonUrls.isNotEmpty()) return@runCatching anonUrls
-                var lastErr = anonAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }
+                val anonErr = anonAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }
                     ?: anonAttempt.exceptionOrNull()?.message.orEmpty()
+                logLines.add("[yt-dlp anon] ${anonErr.ifBlank { "0 entries returned" }}")
+                stageSummaries.add("yt-dlp anon: ${cleanPlaylistErrorReason(anonErr, fallback = "0 entries")}")
 
                 // 2. Fall back to cookies ONLY on private/auth errors
-                if (tempCookieCopy != null && isAuthRequiredError(lastErr)) {
+                if (tempCookieCopy != null && isAuthRequiredError(anonErr)) {
                     val authAttempt = runCatching { runExpandAttempt(useCookies = true) }
                     val authUrls = authAttempt.getOrNull()?.first.orEmpty()
                     if (authUrls.isNotEmpty()) return@runCatching authUrls
                     val authErr = authAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }
                         ?: authAttempt.exceptionOrNull()?.message.orEmpty()
-                    if (authErr.isNotBlank()) lastErr = authErr
+                    logLines.add("[yt-dlp auth] ${authErr.ifBlank { "0 entries returned" }}")
+                    stageSummaries.add("yt-dlp auth: ${cleanPlaylistErrorReason(authErr, fallback = "0 entries")}")
                 }
 
-                // 3. Lightweight native OkHttp HTML fallback ("Unable to recognize tab page" or 0 entries)
-                val shouldTryHtmlFallback = listId != null &&
-                    !UrlUtils.isRadioOrMixPlaylistId(listId) &&
-                    (lastErr.contains("Unable to recognize tab page", ignoreCase = true) ||
-                        lastErr.isBlank() ||
-                        anonUrls.isEmpty())
-                if (shouldTryHtmlFallback && listId != null) {
+                // 3. Direct native OkHttp InnerTube browse JSON API fallback (never bail on yt-dlp tab errors)
+                if (listId != null && !UrlUtils.isRadioOrMixPlaylistId(listId)) {
+                    val (innerTubeUrls, innerTubeErr) = tryInnerTubeBrowsePlaylist(listId)
+                    if (innerTubeUrls.isNotEmpty()) return@runCatching innerTubeUrls
+                    val detail = innerTubeErr ?: "0 entries found"
+                    logLines.add("[InnerTube browse] $detail")
+                    stageSummaries.add("InnerTube: $detail")
+
+                    // 4. Native OkHttp HTML parser fallback (CONSENT=YES+cb + both renderers + ytInitialData JSON walk)
                     val (htmlUrls, htmlErr) = tryOkHttpPlaylistHtmlFallback(listId)
                     if (htmlUrls.isNotEmpty()) return@runCatching htmlUrls
-                    if (!htmlErr.isNullOrBlank()) {
-                        lastErr = if (lastErr.isBlank()) htmlErr else "$lastErr\n$htmlErr"
-                    }
+                    val htmlDetail = htmlErr ?: "0 entries found"
+                    logLines.add("[HTML fallback] $htmlDetail")
+                    stageSummaries.add("HTML: $htmlDetail")
                 }
 
-                val shortReason = cleanPlaylistErrorReason(lastErr)
-                throw ExtractorException(shortReason, lastErr.take(2000))
+                val summary = "Playlist unavailable — ${stageSummaries.joinToString(" | ")}".take(180)
+                throw ExtractorException(summary, logLines.joinToString("\n").take(2000))
             } finally {
                 runCatching { tempCookieCopy?.delete() }
             }
         }
     }
 
-    private fun cleanPlaylistErrorReason(rawErr: String): String {
+    private fun cleanPlaylistErrorReason(
+        rawErr: String,
+        fallback: String = "Playlist unavailable or private"
+    ): String {
         val errorLine = rawErr.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.startsWith("ERROR:", ignoreCase = true) }
             ?: rawErr.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }
-            ?: return "Could not read playlist entries"
-        // Strip "ERROR: [youtube:tab] PLxxxxxxxx:" so toast shows the real reason instead of truncating at the ID
+            ?: return fallback
+        // Strip "ERROR: [youtube:tab] PLxxxxxxxx:" and yt-dlp bug-report banners so UI stays clean
         val stripped = errorLine
             .replace(Regex("""^ERROR:\s*\[[^\]]+\]\s*[A-Za-z0-9_-]+:\s*""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""^ERROR:\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex(""";?\s*please report this issue.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\.?\s*See\s+https://github\.com/yt-dlp.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\.?\s*Make sure you are using the latest version.*$""", RegexOption.IGNORE_CASE), "")
             .trim()
-        return stripped.ifBlank { "Playlist unavailable or private" }.take(140)
+        return stripped.ifBlank { fallback }.take(100)
     }
 
     override fun currentVersion(): String? {

@@ -3218,7 +3218,6 @@ class YtDlpVideoExtractor(
             }
 
             fun runExpandAttempt(useCookies: Boolean): Pair<List<String>, String> {
-                ensureInitialized()
                 val request = YoutubeDLRequest(targetUrl).apply {
                     addOption("--flat-playlist")
                     addOption("--dump-single-json")
@@ -3363,7 +3362,10 @@ class YtDlpVideoExtractor(
 
             try {
                 // 1. Always try ANONYMOUS yt-dlp FIRST
-                val anonAttempt = runCatching { runExpandAttempt(useCookies = false) }
+                val anonAttempt = runCatching {
+                    ensureInitialized()
+                    runExpandAttempt(useCookies = false)
+                }
                 val anonUrls = anonAttempt.getOrNull()?.first.orEmpty()
                 if (anonUrls.isNotEmpty()) return@runCatching anonUrls
                 val anonErr = anonAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }
@@ -3373,7 +3375,10 @@ class YtDlpVideoExtractor(
 
                 // 2. Fall back to cookies ONLY on private/auth errors
                 if (tempCookieCopy != null && isAuthRequiredError(anonErr)) {
-                    val authAttempt = runCatching { runExpandAttempt(useCookies = true) }
+                    val authAttempt = runCatching {
+                        ensureInitialized()
+                        runExpandAttempt(useCookies = true)
+                    }
                     val authUrls = authAttempt.getOrNull()?.first.orEmpty()
                     if (authUrls.isNotEmpty()) return@runCatching authUrls
                     val authErr = authAttempt.getOrNull()?.second?.takeIf { it.isNotBlank() }

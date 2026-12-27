@@ -195,21 +195,30 @@ class YtDlpVideoExtractor(
                 throw ExtractorException(summary, logBuilder.toString())
             }
 
-            // 1. Direct Image fast path (zero compression, untouched original bytes)
+            // 1. Direct Image / GIF fast path (zero compression, untouched original bytes)
             if (UrlUtils.isDirectImageUrl(url)) {
-                logBuilder.appendLine("[Strategy] Direct image download")
+                logBuilder.appendLine("[Strategy] Direct image/GIF download")
                 val out = downloadDirectImage(url, jobDir, taskId, 0, cookieHeader, referer, userAgent)
                 if (out != null) {
+                    val isVideo = out.extension.lowercase() in videoExts
                     return@runCatching ExtractedMedia(
-                        mediaType = MediaType.PHOTO,
+                        mediaType = if (isVideo) MediaType.VIDEO else MediaType.PHOTO,
                         mediaFiles = listOf(out),
-                        thumbFile = out,
-                        title = filenameTitleFromUrl(url, "$platform photo"),
+                        thumbFile = if (isVideo) null else out,
+                        title = filenameTitleFromUrl(url, if (isVideo) "$platform clip" else "$platform photo"),
                         platform = platform,
-                        durationMs = 0L,
+                        durationMs = if (isVideo) readDurationMs(out) else 0L,
                         fileSizeBytes = out.length()
                     )
                 }
+            }
+
+            // 1b. Direct .gifv fast path (convert to .mp4 stream so it saves as playable video)
+            val gifvMp4Url = RedditFallbackHelpers.gifvToMp4Url(url)
+            if (gifvMp4Url != null) {
+                logBuilder.appendLine("[Strategy] Direct .gifv -> .mp4 video download: $gifvMp4Url")
+                val out = downloadDirectVideo(gifvMp4Url, jobDir, taskId, platform, cookieHeader, referer, userAgent, onProgress)
+                if (out != null) return@runCatching out
             }
 
             // 2. Direct Video fast path (zero compression, untouched original bytes)
@@ -659,15 +668,18 @@ class YtDlpVideoExtractor(
         }
 
         // If yt-dlp saved photos directly (no video), treat them as full-res photos / carousel.
-        // On Instagram, --write-thumbnail converts the post thumbnail (often square-cropped og:image)
-        // to .jpg, so never treat it as a downloaded full-res photo; defer to tryInstagramFallback.
+        // On Instagram, Reddit, and Redgifs, --write-thumbnail converts the post thumbnail/poster
+        // (often a square crop or static frame of a video/GIF) to .jpg; never treat it as the
+        // downloaded media — defer to the platform's native extractor instead.
+        val isRedditOrRedgifs = UrlUtils.isRedditUrl(url) || RedditFallbackHelpers.isRedgifsUrl(url)
         val imageFiles = allFiles.filter {
             it.extension.lowercase() in imageExts && it.length() > 4096L
         }
         if (imageFiles.isNotEmpty()) {
-            if (isInstagram) {
+            if (isInstagram || isRedditOrRedgifs) {
+                val label = if (isInstagram) "Instagram" else "Reddit/Redgifs"
                 logBuilder.appendLine(
-                    "Skipping ${imageFiles.size} yt-dlp image/thumbnail file(s) on Instagram — deferring to full-res Instagram extractor."
+                    "Skipping ${imageFiles.size} yt-dlp image/thumbnail file(s) on $label — deferring to native extractor."
                 )
                 return null
             }
@@ -808,8 +820,10 @@ class YtDlpVideoExtractor(
             // 6. Try video (secure_media.reddit_video / media.reddit_video) + audio probe + FFmpeg mux
             val videoCandidates = listOfNotNull(primaryPost, crosspost)
             for (postObj in videoCandidates) {
-                val redditVideo = postObj.optJSONObject("secure_media")?.optJSONObject("reddit_video")
-                    ?: postObj.optJSONObject("media")?.optJSONObject("reddit_video")
+                val secureVid = postObj.optJSONObject("secure_media")?.optJSONObject("reddit_video")
+                val plainVid = postObj.optJSONObject("media")?.optJSONObject("reddit_video")
+                val redditVideo = listOfNotNull(secureVid, plainVid)
+                    .firstOrNull { it.optString("fallback_url").let { u -> u.isNotBlank() && !u.equals("null", true) } }
                     ?: continue
                 val media = downloadRedditVideoStream(
                     redditVideo = redditVideo,
@@ -836,10 +850,14 @@ class YtDlpVideoExtractor(
                 if (totalEntries == 1) {
                     val onlyId = items?.optJSONObject(0)?.optString("media_id").orEmpty()
                         .ifBlank { mediaMetadata.keys().takeIf { it.hasNext() }?.next().orEmpty() }
-                    val onlySource = mediaMetadata.optJSONObject(onlyId)?.optJSONObject("s")
-                    if (onlySource != null &&
-                        (onlySource.optString("mp4").isNotBlank() || onlySource.optString("gif").isNotBlank())
-                    ) {
+                    val onlyMeta = mediaMetadata.optJSONObject(onlyId)
+                    val onlySource = onlyMeta?.optJSONObject("s")
+                    val onlyIsAnimated = onlyMeta?.optString("e").equals("AnimatedImage", ignoreCase = true)
+                    val onlyHasAnimatedSrc = onlySource != null && (
+                        onlySource.optString("mp4").let { it.isNotBlank() && !it.equals("null", true) } ||
+                            onlySource.optString("gif").let { it.isNotBlank() && !it.equals("null", true) }
+                        )
+                    if (onlyIsAnimated || onlyHasAnimatedSrc) {
                         continue
                     }
                 }
@@ -1014,12 +1032,12 @@ class YtDlpVideoExtractor(
                     .trim()
                 if (dest.isBlank()) continue
                 val cleanDest = dest.substringBefore('#').substringBefore('?')
-                if (cleanDest.endsWith(".gifv", ignoreCase = true)) {
-                    val mp4Url = cleanDest.dropLast(5) + ".mp4"
-                    log("Converted .gifv -> .mp4: $mp4Url")
+                val gifvMp4 = RedditFallbackHelpers.gifvToMp4Url(dest)
+                if (gifvMp4 != null) {
+                    log("Converted .gifv -> .mp4: $gifvMp4")
                     val outFile = File(jobDir, "${taskId}_gifv.mp4")
                     val ok = okHttpDownloadToFile(
-                        urlStr = mp4Url,
+                        urlStr = gifvMp4,
                         outFile = outFile,
                         cookiesText = cookiesText,
                         userAgent = RedditFallbackHelpers.REDDIT_API_USER_AGENT,
@@ -1051,14 +1069,15 @@ class YtDlpVideoExtractor(
                         log = ::log
                     )
                     if (f != null) {
-                        log("Direct GIF download succeeded: ${f.name} (${f.length()} B)")
+                        val isVideo = f.extension.lowercase() in videoExts
+                        log("Direct GIF download succeeded: ${f.name} (${f.length()} B, isVideo=$isVideo)")
                         return ExtractedMedia(
-                            mediaType = MediaType.PHOTO,
+                            mediaType = if (isVideo) MediaType.VIDEO else MediaType.PHOTO,
                             mediaFiles = listOf(f),
-                            thumbFile = f,
+                            thumbFile = if (isVideo) null else f,
                             title = title,
                             platform = "Reddit",
-                            durationMs = 0L,
+                            durationMs = if (isVideo) readDurationMs(f) else 0L,
                             fileSizeBytes = f.length()
                         )
                     }
@@ -1086,14 +1105,15 @@ class YtDlpVideoExtractor(
                         log = ::log
                     )
                     if (f != null) {
-                        log("Single image download succeeded: ${f.name} (${f.length()} B)")
+                        val isVideo = f.extension.lowercase() in videoExts
+                        log("Single media download succeeded: ${f.name} (${f.length()} B, isVideo=$isVideo)")
                         return ExtractedMedia(
-                            mediaType = MediaType.PHOTO,
+                            mediaType = if (isVideo) MediaType.VIDEO else MediaType.PHOTO,
                             mediaFiles = listOf(f),
-                            thumbFile = f,
+                            thumbFile = if (isVideo) null else f,
                             title = title,
                             platform = "Reddit",
-                            durationMs = 0L,
+                            durationMs = if (isVideo) readDurationMs(f) else 0L,
                             fileSizeBytes = f.length()
                         )
                     }
@@ -1438,17 +1458,25 @@ class YtDlpVideoExtractor(
     private fun extractFullResGalleryUrl(meta: JSONObject?): String? {
         if (meta == null) return null
         val source = meta.optJSONObject("s") ?: return null
-        val isAnimated = meta.optString("e").equals("AnimatedImage", ignoreCase = true)
-        val raw = if (isAnimated) {
-            source.optString("mp4")
-                .ifBlank { source.optString("gif") }
-                .ifBlank { source.optString("u") }
+        fun cleanField(key: String): String? = source.optString(key)
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?.let(RedditFallbackHelpers::unescapeHtmlAndJson)
+            ?.trim()
+            ?.takeIf { it.startsWith("http", ignoreCase = true) }
+
+        val mp4Url = cleanField("mp4")
+        val gifUrl = cleanField("gif")
+        val staticUrl = cleanField("u")
+        val isAnimated = meta.optString("e").equals("AnimatedImage", ignoreCase = true) ||
+            meta.optString("m").equals("image/gif", ignoreCase = true) ||
+            mp4Url != null ||
+            gifUrl != null
+
+        return if (isAnimated) {
+            mp4Url ?: gifUrl ?: staticUrl
         } else {
-            source.optString("u")
-                .ifBlank { source.optString("mp4") }
-                .ifBlank { source.optString("gif") }
+            staticUrl ?: mp4Url ?: gifUrl
         }
-        return raw.takeIf { it.isNotBlank() }?.let(RedditFallbackHelpers::unescapeHtmlAndJson)
     }
 
     private fun okHttpDownloadToFile(
@@ -1539,14 +1567,11 @@ class YtDlpVideoExtractor(
                     log("Image GET $urlStr -> HTTP ${resp.code} (Content-Type=$contentType)")
                     return null
                 }
-                val defaultExt = when {
-                    contentType.contains("png") -> "png"
-                    contentType.contains("webp") -> "webp"
-                    contentType.contains("gif") -> "gif"
-                    contentType.contains("heic") -> "heic"
-                    else -> "jpg"
-                }
-                val ext = UrlUtils.inferExtensionFromUrl(urlStr, defaultExt)
+                val ext = RedditFallbackHelpers.resolveDownloadedMediaExtension(
+                    urlStr = urlStr,
+                    contentType = contentType,
+                    defaultExt = "jpg"
+                )
                 val suffix = if (index == 0) "" else "_$index"
                 val outFile = File(jobDir, "${taskId}${suffix}.$ext")
                 val body = resp.body ?: return null
@@ -2940,13 +2965,11 @@ class YtDlpVideoExtractor(
                 return null
             }
             val contentType = conn.contentType.orEmpty().lowercase()
-            val defaultExt = when {
-                contentType.contains("png") -> "png"
-                contentType.contains("webp") -> "webp"
-                contentType.contains("gif") -> "gif"
-                else -> "jpg"
-            }
-            val ext = UrlUtils.inferExtensionFromUrl(urlStr, defaultExt)
+            val ext = RedditFallbackHelpers.resolveDownloadedMediaExtension(
+                urlStr = urlStr,
+                contentType = contentType,
+                defaultExt = "jpg"
+            )
             val suffix = if (index == 0) "" else "_$index"
             val outFile = File(jobDir, "${taskId}${suffix}.$ext")
             conn.inputStream.use { input ->

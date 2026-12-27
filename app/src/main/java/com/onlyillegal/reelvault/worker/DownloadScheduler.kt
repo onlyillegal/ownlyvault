@@ -219,6 +219,40 @@ class DownloadScheduler(
         }
     }
 
+    fun retryAllFailed(onMessage: ((String) -> Unit)? = null) {
+        appScope.launch(Dispatchers.IO) {
+            val failed = taskDao.getFailedTasks()
+            if (failed.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    onMessage?.invoke("Queue refreshed · no failed tasks")
+                }
+                return@launch
+            }
+            for (task in failed) {
+                val isGalleryTask = task.title.endsWith("→ Gallery")
+                taskDao.updateProgress(
+                    id = task.id,
+                    status = DownloadStatus.QUEUED,
+                    progress = 0f,
+                    etaSeconds = 0L,
+                    title = if (task.category == VaultCategory.NSFW && !isGalleryTask) "Private item" else task.title,
+                    errorMessage = null,
+                    errorLog = null
+                )
+                dispatchWork(
+                    taskId = task.id,
+                    url = task.url,
+                    category = task.category,
+                    exportToGalleryOnly = isGalleryTask
+                )
+            }
+            withContext(Dispatchers.Main) {
+                val label = if (failed.size == 1) "1 failed task" else "${failed.size} failed tasks"
+                onMessage?.invoke("Queue refreshed · retrying $label")
+            }
+        }
+    }
+
     fun cancel(task: DownloadTaskEntity) {
         extractor.cancel(task.id)
         task.workId?.let { workId ->

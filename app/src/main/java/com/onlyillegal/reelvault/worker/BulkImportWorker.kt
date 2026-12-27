@@ -578,8 +578,23 @@ class BulkImportWorker(
         ) {
             return true
         }
-        if (post.optJSONObject("preview")?.optJSONObject("reddit_video_preview") != null) {
+        val previewVideo = post.optJSONObject("preview")?.optJSONObject("reddit_video_preview")
+        if (previewVideo != null && previewVideo.optString("fallback_url").isNotBlank()) {
             return true
+        }
+        val mediaMetadata = post.optJSONObject("media_metadata")
+        if (mediaMetadata != null) {
+            val keys = mediaMetadata.keys()
+            while (keys.hasNext()) {
+                val meta = mediaMetadata.optJSONObject(keys.next()) ?: continue
+                val src = meta.optJSONObject("s")
+                val hasAnimatedType = meta.optString("e").equals("AnimatedImage", ignoreCase = true)
+                val hasAnimatedSrc = src != null && (
+                    src.optString("mp4").let { it.isNotBlank() && !it.equals("null", true) } ||
+                        src.optString("gif").let { it.isNotBlank() && !it.equals("null", true) }
+                    )
+                if (hasAnimatedType || hasAnimatedSrc) return true
+            }
         }
 
         val url = post.optString("url_overridden_by_dest").ifBlank { post.optString("url") }

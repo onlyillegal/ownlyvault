@@ -128,4 +128,56 @@ class RedditFallbackTest {
             RedditFallbackHelpers.REDDIT_API_USER_AGENT
         )
     }
+
+    @Test
+    fun convertsGifvUrlsToMp4() {
+        assertTrue(RedditFallbackHelpers.isGifvUrl("https://i.imgur.com/AbCdEf.gifv"))
+        assertTrue(RedditFallbackHelpers.isGifvUrl("https://i.imgur.com/AbCdEf.GIFV?fbclid=123"))
+        assertFalse(RedditFallbackHelpers.isGifvUrl("https://i.redd.it/AbCdEf.gif"))
+
+        assertEquals(
+            "https://i.imgur.com/AbCdEf.mp4",
+            RedditFallbackHelpers.gifvToMp4Url("https://i.imgur.com/AbCdEf.gifv?foo=bar")
+        )
+        assertNull(RedditFallbackHelpers.gifvToMp4Url("https://i.redd.it/AbCdEf.gif"))
+    }
+
+    @Test
+    fun resolvesTrueMediaExtensionFromContentTypeAndFormatParam() {
+        assertEquals(
+            "mp4",
+            RedditFallbackHelpers.resolveDownloadedMediaExtension(
+                "https://preview.redd.it/abc123.gif?format=mp4&s=deadbeef",
+                "video/mp4"
+            )
+        )
+        assertEquals(
+            "mp4",
+            RedditFallbackHelpers.resolveDownloadedMediaExtension(
+                "https://preview.redd.it/abc123.gif?format=mp4&s=deadbeef",
+                "application/octet-stream"
+            )
+        )
+        assertEquals(
+            "gif",
+            RedditFallbackHelpers.resolveDownloadedMediaExtension(
+                "https://i.imgur.com/abc123.jpg",
+                "image/gif"
+            )
+        )
+        assertEquals(
+            "gif",
+            RedditFallbackHelpers.resolveDownloadedMediaExtension(
+                "https://i.redd.it/abc123.gif",
+                null
+            )
+        )
+        assertEquals(
+            "jpg",
+            RedditFallbackHelpers.resolveDownloadedMediaExtension(
+                "https://i.redd.it/abc123?format=pjpg&s=deadbeef",
+                "application/octet-stream"
+            )
+        )
+    }
 }

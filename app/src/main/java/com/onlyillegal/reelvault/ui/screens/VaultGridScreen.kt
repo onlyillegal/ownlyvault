@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -170,6 +171,7 @@ fun VaultGridScreen(
     onOpenShort: (ReelEntity) -> Unit,
     onOpenLongVideo: (ReelEntity) -> Unit,
     onOpenPhoto: (ReelEntity) -> Unit,
+    onShuffleAll: () -> Unit = {},
     onToggleFavorite: (ReelEntity) -> Unit,
     onSaveToGallery: (ReelEntity) -> Unit,
     onMoveCategory: (ReelEntity) -> Unit,
@@ -474,13 +476,17 @@ fun VaultGridScreen(
                 }
             }
 
-            // Primary section chips: All · Shorts · Videos · Photos
+            // Primary section chips: All · Shorts · Videos · Photos · Shuffle All
+            val hasShuffleableMedia = remember(allItems) {
+                allItems.any { it.mediaType != MediaType.AUDIO }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 filters.forEachIndexed { idx, filter ->
                     val label = when (filter) {
@@ -495,6 +501,37 @@ fun VaultGridScreen(
                         activeBg = vaultAccent,
                         activeFg = vaultAccentInk,
                         onClick = { scope.launch { pagerState.animateScrollToPage(idx) } }
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .bounceClick(enabled = hasShuffleableMedia, pressedScale = 0.93f) {
+                            onShuffleAll()
+                        }
+                        .clip(CircleShape)
+                        .background(
+                            if (hasShuffleableMedia) VaultColors.PopMarigold
+                            else VaultColors.CharcoalCard
+                        )
+                        .padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "Shuffle All",
+                        tint = if (hasShuffleableMedia) VaultColors.DarkInk else VaultColors.SubtleInk,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Shuffle All",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (hasShuffleableMedia) VaultColors.DarkInk else VaultColors.SubtleInk,
+                        maxLines = 1
                     )
                 }
             }

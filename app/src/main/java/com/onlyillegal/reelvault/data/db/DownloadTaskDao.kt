@@ -15,6 +15,9 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): DownloadTaskEntity?
 
+    @Query("SELECT * FROM download_tasks WHERE status = 'FAILED' ORDER BY createdAt DESC")
+    suspend fun getFailedTasks(): List<DownloadTaskEntity>
+
     @Query("SELECT url FROM download_tasks WHERE status != 'FAILED'")
     suspend fun getNonFailedUrls(): List<String>
 

@@ -290,4 +290,66 @@ object RedditFallbackHelpers {
         }
         return null
     }
+
+    /**
+     * Returns true when [url]'s path ends with `.gifv` (ignoring query/fragment).
+     */
+    fun isGifvUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val clean = unescapeHtmlAndJson(url).trim().substringBefore('#').substringBefore('?')
+        return clean.endsWith(".gifv", ignoreCase = true)
+    }
+
+    /**
+     * Converts a `.gifv` URL to its corresponding `.mp4` stream URL (stripping `.gifv` query/fragment).
+     */
+    fun gifvToMp4Url(url: String?): String? {
+        if (!isGifvUrl(url)) return null
+        val clean = unescapeHtmlAndJson(url!!).trim().substringBefore('#').substringBefore('?')
+        return clean.dropLast(5) + ".mp4"
+    }
+
+    /**
+     * Resolves the true file extension for downloaded image/GIF/video bytes.
+     * Trusts explicit HTTP Content-Type (so `image/gif` and `video/mp4` are never saved as `.jpg`/`.gif`),
+     * then checks Reddit's `?format=` query parameter, then falls back to URL path extension.
+     */
+    fun resolveDownloadedMediaExtension(
+        urlStr: String,
+        contentType: String?,
+        defaultExt: String = "jpg"
+    ): String {
+        val ct = contentType.orEmpty().lowercase().substringBefore(';').trim()
+        when {
+            ct == "video/mp4" || ct == "application/mp4" -> return "mp4"
+            ct == "video/webm" -> return "webm"
+            ct == "video/quicktime" -> return "mov"
+            ct == "video/x-matroska" -> return "mkv"
+            ct == "image/gif" -> return "gif"
+            ct == "image/png" -> return "png"
+            ct == "image/webp" -> return "webp"
+            ct == "image/heic" || ct == "image/heif" -> return "heic"
+            ct == "image/jpeg" || ct == "image/jpg" -> return "jpg"
+        }
+
+        val query = runCatching { URI(urlStr).rawQuery.orEmpty() }.getOrDefault("")
+        if (query.isNotBlank()) {
+            val formatParam = query.split('&')
+                .firstOrNull { it.startsWith("format=", ignoreCase = true) }
+                ?.substringAfter('=')
+                ?.lowercase()
+                ?.trim()
+            when (formatParam) {
+                "mp4" -> return "mp4"
+                "webm" -> return "webm"
+                "gif" -> return "gif"
+                "png" -> return "png"
+                "webp" -> return "webp"
+                "heic" -> return "heic"
+                "jpg", "jpeg", "pjpg" -> return "jpg"
+            }
+        }
+
+        return UrlUtils.inferExtensionFromUrl(urlStr, defaultExt)
+    }
 }

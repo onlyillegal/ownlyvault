@@ -42,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -113,6 +114,7 @@ import java.util.UUID
 private sealed interface SectionViewMode {
     data object Grid : SectionViewMode
     data class AllViewer(val startId: String) : SectionViewMode
+    data class ShuffledViewer(val seed: Long) : SectionViewMode
     data class VideoViewer(val startId: String) : SectionViewMode
     data class WatchVideo(val startId: String) : SectionViewMode
     data class PhotoViewer(val startId: String) : SectionViewMode
@@ -256,6 +258,16 @@ class MainActivity : FragmentActivity() {
                 // Grid/Home-first navigation modes for Main Vault & Private sections
                 var sfwViewMode by remember { mutableStateOf<SectionViewMode>(SectionViewMode.Grid) }
                 var nsfwViewMode by remember { mutableStateOf<SectionViewMode>(SectionViewMode.Grid) }
+                var sfwShuffledIds by remember { mutableStateOf<List<String>>(emptyList()) }
+                var nsfwShuffledIds by remember { mutableStateOf<List<String>>(emptyList()) }
+                val sfwShuffledItems = remember(sfwShuffledIds, sfwAll) {
+                    val byId = sfwAll.filter { it.mediaType != MediaType.AUDIO }.associateBy { it.id }
+                    sfwShuffledIds.mapNotNull { byId[it] }
+                }
+                val nsfwShuffledItems = remember(nsfwShuffledIds, nsfwAll) {
+                    val byId = nsfwAll.filter { it.mediaType != MediaType.AUDIO }.associateBy { it.id }
+                    nsfwShuffledIds.mapNotNull { byId[it] }
+                }
                 var sfwFilter by remember { mutableStateOf(MediaFilter.ALL) }
                 var nsfwFilter by remember { mutableStateOf(MediaFilter.ALL) }
                 var isFullscreen by remember { mutableStateOf(false) }
@@ -746,13 +758,15 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
-                // Pause video playback whenever not inside an active All/Short/Watch viewer
+                // Pause video playback whenever not inside an active All/Shuffled/Short/Watch viewer
                 val inVideoViewer = (activeTab == VaultTab.SFW &&
                     (sfwViewMode is SectionViewMode.AllViewer ||
+                        sfwViewMode is SectionViewMode.ShuffledViewer ||
                         sfwViewMode is SectionViewMode.VideoViewer ||
                         sfwViewMode is SectionViewMode.WatchVideo)) ||
                     (activeTab == VaultTab.NSFW && isNsfwUnlocked &&
                         (nsfwViewMode is SectionViewMode.AllViewer ||
+                            nsfwViewMode is SectionViewMode.ShuffledViewer ||
                             nsfwViewMode is SectionViewMode.VideoViewer ||
                             nsfwViewMode is SectionViewMode.WatchVideo))
                 LaunchedEffect(inVideoViewer) {
@@ -888,6 +902,9 @@ class MainActivity : FragmentActivity() {
                                             showInAppBrowser = true
                                         },
                                         onRetry = { scheduler.retry(it) },
+                                        onRefreshAll = {
+                                            scheduler.retryAllFailed(onMessage = ::showToast)
+                                        },
                                         onDismiss = { scheduler.cancel(it) },
                                         onShowMessage = ::showToast,
                                         onImportPack = ::importPackItems
@@ -952,6 +969,17 @@ class MainActivity : FragmentActivity() {
                                                 sfwViewMode = SectionViewMode.VideoViewer(item.id)
                                                 scope.launch { sfwPagerState.scrollToPage(circularStartPage(idx, sfwShortsAndPhotos.size)) }
                                             },
+                                            onShuffleAll = {
+                                                val pool = sfwAll.filter { it.mediaType != MediaType.AUDIO }
+                                                if (pool.isEmpty()) {
+                                                    showToast("Nothing to shuffle yet")
+                                                } else {
+                                                    isFullscreen = false
+                                                    isLandscapeFullscreen = false
+                                                    sfwShuffledIds = pool.shuffled().map { it.id }
+                                                    sfwViewMode = SectionViewMode.ShuffledViewer(System.currentTimeMillis())
+                                                }
+                                            },
                                             onToggleFavorite = ::toggleFavorite,
                                             onSaveToGallery = ::saveItemToGallery,
                                             onMoveCategory = ::moveItemCategory,
@@ -969,6 +997,52 @@ class MainActivity : FragmentActivity() {
                                             onRenameAndTags = ::renameAndTags,
                                             onNsfwExportConfirmChange = {}
                                         )
+                                    }
+
+                                    is SectionViewMode.ShuffledViewer -> {
+                                        LaunchedEffect(sfwShuffledItems.isEmpty()) {
+                                            if (sfwShuffledItems.isEmpty()) {
+                                                sfwViewMode = SectionViewMode.Grid
+                                            }
+                                        }
+                                        key(mode.seed) {
+                                            val shuffledPagerState = rememberPagerState(
+                                                initialPage = circularStartPage(0, sfwShuffledItems.size),
+                                                pageCount = { circularVirtualPageCount(sfwShuffledItems.size) }
+                                            )
+                                            LaunchedEffect(sfwShuffledItems.size) {
+                                                if (sfwShuffledItems.size <= 1 && shuffledPagerState.currentPage != 0) {
+                                                    shuffledPagerState.scrollToPage(0)
+                                                }
+                                            }
+                                            VaultFeedScreen(
+                                                category = VaultCategory.SFW,
+                                                reels = sfwShuffledItems,
+                                                pagerState = shuffledPagerState,
+                                                player = pooledPlayer,
+                                                isMuted = isMuted,
+                                                autoNext = settings.autoNext,
+                                                pinchToZoomEnabled = settings.pinchToZoomEnabled,
+                                                isActiveScreen = true,
+                                                onToggleMute = {
+                                                    isMuted = !isMuted
+                                                    pooledPlayer.setMuted(isMuted)
+                                                },
+                                                onToggleAutoNext = {
+                                                    scope.launch { prefs.setAutoNext(!settings.autoNext) }
+                                                },
+                                                onSaveToGallery = ::saveItemToGallery,
+                                                onMoveCategory = ::moveItemCategory,
+                                                onDelete = ::deleteItem,
+                                                onMarkWatched = { reel ->
+                                                    if (!reel.isWatched) {
+                                                        scope.launch { reelDao.markWatched(reel.id) }
+                                                    }
+                                                },
+                                                onCopyLink = ::showToast,
+                                                onNsfwExportConfirmChange = {}
+                                            )
+                                        }
                                     }
 
                                     is SectionViewMode.AllViewer -> {
@@ -1113,6 +1187,17 @@ class MainActivity : FragmentActivity() {
                                                     nsfwViewMode = SectionViewMode.VideoViewer(item.id)
                                                     scope.launch { nsfwPagerState.scrollToPage(circularStartPage(idx, nsfwShortsAndPhotos.size)) }
                                                 },
+                                                onShuffleAll = {
+                                                    val pool = nsfwAll.filter { it.mediaType != MediaType.AUDIO }
+                                                    if (pool.isEmpty()) {
+                                                        showToast("Nothing to shuffle yet")
+                                                    } else {
+                                                        isFullscreen = false
+                                                        isLandscapeFullscreen = false
+                                                        nsfwShuffledIds = pool.shuffled().map { it.id }
+                                                        nsfwViewMode = SectionViewMode.ShuffledViewer(System.currentTimeMillis())
+                                                    }
+                                                },
                                                 onToggleFavorite = ::toggleFavorite,
                                                 onSaveToGallery = ::saveItemToGallery,
                                                 onMoveCategory = ::moveItemCategory,
@@ -1130,6 +1215,52 @@ class MainActivity : FragmentActivity() {
                                                 onRenameAndTags = ::renameAndTags,
                                                 onNsfwExportConfirmChange = { nsfwExportConfirmOpen = it }
                                             )
+                                        }
+
+                                        is SectionViewMode.ShuffledViewer -> {
+                                            LaunchedEffect(nsfwShuffledItems.isEmpty()) {
+                                                if (nsfwShuffledItems.isEmpty()) {
+                                                    nsfwViewMode = SectionViewMode.Grid
+                                                }
+                                            }
+                                            key(mode.seed) {
+                                                val shuffledPagerState = rememberPagerState(
+                                                    initialPage = circularStartPage(0, nsfwShuffledItems.size),
+                                                    pageCount = { circularVirtualPageCount(nsfwShuffledItems.size) }
+                                                )
+                                                LaunchedEffect(nsfwShuffledItems.size) {
+                                                    if (nsfwShuffledItems.size <= 1 && shuffledPagerState.currentPage != 0) {
+                                                        shuffledPagerState.scrollToPage(0)
+                                                    }
+                                                }
+                                                VaultFeedScreen(
+                                                    category = VaultCategory.NSFW,
+                                                    reels = nsfwShuffledItems,
+                                                    pagerState = shuffledPagerState,
+                                                    player = pooledPlayer,
+                                                    isMuted = isMuted,
+                                                    autoNext = settings.autoNext,
+                                                    pinchToZoomEnabled = settings.pinchToZoomEnabled,
+                                                    isActiveScreen = true,
+                                                    onToggleMute = {
+                                                        isMuted = !isMuted
+                                                        pooledPlayer.setMuted(isMuted)
+                                                    },
+                                                    onToggleAutoNext = {
+                                                        scope.launch { prefs.setAutoNext(!settings.autoNext) }
+                                                    },
+                                                    onSaveToGallery = ::saveItemToGallery,
+                                                    onMoveCategory = ::moveItemCategory,
+                                                    onDelete = ::deleteItem,
+                                                    onMarkWatched = { reel ->
+                                                        if (!reel.isWatched) {
+                                                            scope.launch { reelDao.markWatched(reel.id) }
+                                                        }
+                                                    },
+                                                    onCopyLink = ::showToast,
+                                                    onNsfwExportConfirmChange = { nsfwExportConfirmOpen = it }
+                                                )
+                                            }
                                         }
 
                                         is SectionViewMode.AllViewer -> {

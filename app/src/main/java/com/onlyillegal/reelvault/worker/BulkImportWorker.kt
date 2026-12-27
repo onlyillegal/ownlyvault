@@ -27,6 +27,7 @@ import com.onlyillegal.reelvault.data.db.RedditSort
 import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.data.extractor.BulkImportHelpers
 import com.onlyillegal.reelvault.data.extractor.RedditFallbackHelpers
+import com.onlyillegal.reelvault.data.extractor.RedditWebViewFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -317,14 +318,37 @@ class BulkImportWorker(
             videosOnly = source.redditVideosOnly,
             savedCookiesText = savedCookiesText
         )
-        rssOutcome.fold(
-            onSuccess = { urls -> urls },
-            onFailure = { rssErr ->
-                val reason = lastJsonError?.takeIf { it.isNotBlank() }
-                    ?: sanitizeErrorReason(rssErr)
-                throw IllegalStateException(reason)
+        val rssLinks = rssOutcome.getOrNull()
+        if (!rssLinks.isNullOrEmpty()) {
+            return@runCatching rssLinks
+        }
+
+        val okHttpReason = lastJsonError?.takeIf { it.isNotBlank() }
+            ?: sanitizeErrorReason(rssOutcome.exceptionOrNull())
+
+        // Step (e): Headless old.reddit.com WebView fallback on HTTP 403 / 429 / HTML block
+        val oldRedditHtmlUrl = BulkImportHelpers.buildOldRedditHtmlListingUrl(source.handleOrUrl, sort)
+        if (oldRedditHtmlUrl != null &&
+            (BulkImportHelpers.shouldTriggerRedditWebViewFallback(okHttpReason) ||
+                BulkImportHelpers.shouldTriggerRedditWebViewFallback(rssOutcome.exceptionOrNull()?.message))
+        ) {
+            val wvResult = RedditWebViewFetcher.fetchSubredditPermalinks(
+                context = applicationContext,
+                listingUrl = oldRedditHtmlUrl,
+                savedCookiesText = savedCookiesText,
+                itemCount = targetCount,
+                videosOnly = source.redditVideosOnly
+            )
+            if (wvResult.permalinks.isNotEmpty()) {
+                return@runCatching wvResult.permalinks
             }
-        )
+            val wvErr = wvResult.error ?: "0 posts"
+            throw IllegalStateException(
+                BulkImportHelpers.formatRedditWebViewCombinedError(okHttpReason, wvErr)
+            )
+        }
+
+        throw IllegalStateException(okHttpReason)
     }
 
     private fun requestRedditListingJson(
@@ -432,7 +456,7 @@ class BulkImportWorker(
     ): FetchOutcome {
         val request = Request.Builder()
             .url(endpoint)
-            .header("User-Agent", RedditFallbackHelpers.REDDIT_API_USER_AGENT)
+            .header("User-Agent", BulkImportHelpers.CHROME_MOBILE_USER_AGENT)
             .header("Accept", acceptHeader)
             .header("Cookie", cookieHeader)
             .build()
@@ -486,8 +510,9 @@ class BulkImportWorker(
         }
         val stripped = rawMsg.replace(Regex("""<[^>]*>"""), "").trim()
         val finalMsg = stripped.ifEmpty { err.javaClass.simpleName }
-        // Keep concise messages (e.g. "HTTP 403", "HTML block", "JSON parse error") directly; prefix unexpected exceptions with class name
+        // Keep concise messages (e.g. "HTTP 403", "OkHttp 403, WebView timeout", "HTML block") directly
         return if (finalMsg.startsWith("HTTP ", true) ||
+            finalMsg.startsWith("OkHttp ", true) ||
             finalMsg == "HTML block" ||
             finalMsg == "JSON parse error" ||
             finalMsg == "RSS parse error" ||

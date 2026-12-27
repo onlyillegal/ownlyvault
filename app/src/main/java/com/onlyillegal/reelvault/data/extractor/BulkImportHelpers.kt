@@ -13,6 +13,8 @@ object BulkImportHelpers {
     val PRESET_COUNT_CHIPS: List<Int> = listOf(5, 10, 20, 30, 50)
     const val MIN_ITEM_COUNT = 1
     const val MAX_ITEM_COUNT = 100
+    const val CHROME_MOBILE_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val SUBREDDIT_NAME_REGEX = Regex("""^[A-Za-z0-9_]{2,40}$""")
     private val SUBREDDIT_URL_REGEX = Regex("""/r/([A-Za-z0-9_]{2,40})""", RegexOption.IGNORE_CASE)
@@ -95,6 +97,35 @@ object BulkImportHelpers {
             RedditSort.TOP_MONTH -> "https://$host/r/$sub/top.rss?t=month&limit=$limit"
             RedditSort.NEW -> "https://$host/r/$sub/new.rss?limit=$limit"
         }
+    }
+
+    fun buildOldRedditHtmlListingUrl(
+        handleOrUrl: String,
+        sort: RedditSort
+    ): String? {
+        val sub = normalizeRedditSubreddit(handleOrUrl) ?: return null
+        return when (sort) {
+            RedditSort.HOT -> "https://${RedditFallbackHelpers.OLD_REDDIT_HOST}/r/$sub/hot/"
+            RedditSort.NEW -> "https://${RedditFallbackHelpers.OLD_REDDIT_HOST}/r/$sub/new/"
+            RedditSort.TOP_WEEK -> "https://${RedditFallbackHelpers.OLD_REDDIT_HOST}/r/$sub/top/?t=week"
+            RedditSort.TOP_MONTH -> "https://${RedditFallbackHelpers.OLD_REDDIT_HOST}/r/$sub/top/?t=month"
+        }
+    }
+
+    fun shouldTriggerRedditWebViewFallback(errorReason: String?): Boolean {
+        if (errorReason.isNullOrBlank()) return false
+        val lower = errorReason.lowercase()
+        return lower.contains("403") || lower.contains("429") || lower.contains("html block")
+    }
+
+    fun formatRedditWebViewCombinedError(okHttpError: String?, webViewError: String): String {
+        val cleanOkHttp = okHttpError.orEmpty()
+            .trim()
+            .removePrefix("HTTP ")
+            .removePrefix("http ")
+            .ifBlank { "error" }
+        val cleanWv = webViewError.trim().ifBlank { "error" }
+        return "OkHttp $cleanOkHttp, WebView $cleanWv"
     }
 
     private val RSS_ENTRY_REGEX = Regex("""<entry\b[^>]*>(.*?)</entry>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))

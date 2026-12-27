@@ -197,4 +197,40 @@ class BulkImportHelpersTest {
             BulkImportHelpers.formatSourceSummary(3, 2)
         )
     }
+
+    @Test
+    fun buildsOldRedditHtmlUrlsAndWebViewFallbackDiagnostics() {
+        assertEquals(
+            "https://old.reddit.com/r/aww/hot/",
+            BulkImportHelpers.buildOldRedditHtmlListingUrl("r/aww", RedditSort.HOT)
+        )
+        assertEquals(
+            "https://old.reddit.com/r/aww/new/",
+            BulkImportHelpers.buildOldRedditHtmlListingUrl("aww", RedditSort.NEW)
+        )
+        assertEquals(
+            "https://old.reddit.com/r/aww/top/?t=week",
+            BulkImportHelpers.buildOldRedditHtmlListingUrl("https://www.reddit.com/r/aww/", RedditSort.TOP_WEEK)
+        )
+        assertEquals(
+            "https://old.reddit.com/r/aww/top/?t=month",
+            BulkImportHelpers.buildOldRedditHtmlListingUrl("r/aww", RedditSort.TOP_MONTH)
+        )
+        assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("HTTP 403"))
+        assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("HTTP 429"))
+        assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("HTML block"))
+        assertTrue(!BulkImportHelpers.shouldTriggerRedditWebViewFallback("JSON parse error"))
+        assertEquals(
+            "OkHttp 403, WebView timeout",
+            BulkImportHelpers.formatRedditWebViewCombinedError("HTTP 403", "timeout")
+        )
+        assertEquals(
+            "OkHttp 429, WebView 0 posts",
+            BulkImportHelpers.formatRedditWebViewCombinedError("HTTP 429", "0 posts")
+        )
+        assertEquals(
+            "OkHttp HTML block, WebView error",
+            BulkImportHelpers.formatRedditWebViewCombinedError("HTML block", "error")
+        )
+    }
 }

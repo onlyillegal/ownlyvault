@@ -373,7 +373,16 @@ class YtDlpVideoExtractor(
                     writeText(RedditFallbackHelpers.ensureOver18InNetscapeCookies(masterCookieSnapshot))
                 }
                 val redditMedia = try {
-                    tryRedditJsonFallback(url, jobDir, taskId, redditCookieCopy, onProgress, logBuilder)
+                    tryRedditJsonFallback(
+                        url = url,
+                        jobDir = jobDir,
+                        taskId = taskId,
+                        cookiesFile = redditCookieCopy,
+                        onProgress = onProgress,
+                        onTitleResolved = onTitleResolved,
+                        titleEmitted = titleEmitted,
+                        logBuilder = logBuilder
+                    )
                 } finally {
                     runCatching { redditCookieCopy.delete() }
                 }
@@ -390,6 +399,8 @@ class YtDlpVideoExtractor(
                     platform = platform,
                     allowYtDlpFallback = false,
                     onProgress = onProgress,
+                    onTitleResolved = onTitleResolved,
+                    titleEmitted = titleEmitted,
                     log = { msg -> synchronized(logBuilder) { logBuilder.appendLine("[Redgifs] $msg") } },
                     logBuilder = logBuilder
                 )
@@ -783,6 +794,8 @@ class YtDlpVideoExtractor(
         taskId: String,
         cookiesFile: File?,
         onProgress: (Float, Long, String) -> Unit,
+        onTitleResolved: (String) -> Unit = {},
+        titleEmitted: AtomicBoolean = AtomicBoolean(false),
         logBuilder: StringBuilder
     ): ExtractedMedia? {
         fun log(msg: String) {
@@ -1013,6 +1026,8 @@ class YtDlpVideoExtractor(
                         platform = "Reddit",
                         allowYtDlpFallback = true,
                         onProgress = onProgress,
+                        onTitleResolved = onTitleResolved,
+                        titleEmitted = titleEmitted,
                         log = ::log,
                         logBuilder = logBuilder
                     )
@@ -1310,6 +1325,8 @@ class YtDlpVideoExtractor(
         platform: String,
         allowYtDlpFallback: Boolean,
         onProgress: (Float, Long, String) -> Unit,
+        onTitleResolved: (String) -> Unit = {},
+        titleEmitted: AtomicBoolean = AtomicBoolean(false),
         log: (String) -> Unit,
         logBuilder: StringBuilder
     ): ExtractedMedia? {
@@ -1435,6 +1452,8 @@ class YtDlpVideoExtractor(
                     cookiesFile = null,
                     extraArgs = listOf("--user-agent" to browserUserAgent),
                     onProgress = onProgress,
+                    onTitleResolved = onTitleResolved,
+                    titleEmitted = titleEmitted,
                     logBuilder = logBuilder
                 )
                 if (result != null) {

@@ -25,29 +25,19 @@ object DirectShareHelper {
     private const val SHARE_CATEGORY = "com.onlyillegal.reelvault.category.SHARE_TARGET"
 
     /**
-     * Publishes all 4 Direct Share targets with distinct Person objects, setLongLived(true),
-     * and explicit ranks 0..3 so Android's Sharesheet ranker can promote OwnlyVault alongside messaging apps.
+     * Publishes ONLY the 2 upfront Direct Share targets (Save to Private & Save to Music) with
+     * distinct Person objects, setLongLived(true), and ranks 0..1 so they reliably claim the
+     * 2 Direct Share slots in Android's Sharesheet while all 4 <activity-alias> entries remain intact.
      */
     fun publishShortcuts(context: Context) {
         runCatching {
-            val sfwShortcut = buildShortcut(
-                context = context,
-                id = SHORTCUT_SFW,
-                shortLabelRes = R.string.share_shortcut_sfw_short,
-                longLabelRes = R.string.share_shortcut_sfw_long,
-                iconRes = R.drawable.ic_shortcut_sfw,
-                rank = 0,
-                category = VaultCategory.SFW,
-                exportToGalleryOnly = false
-            )
-
             val nsfwShortcut = buildShortcut(
                 context = context,
                 id = SHORTCUT_NSFW,
                 shortLabelRes = R.string.share_shortcut_nsfw_short,
                 longLabelRes = R.string.share_shortcut_nsfw_long,
                 iconRes = R.drawable.ic_shortcut_nsfw,
-                rank = 1,
+                rank = 0,
                 category = VaultCategory.NSFW,
                 exportToGalleryOnly = false
             )
@@ -58,25 +48,14 @@ object DirectShareHelper {
                 shortLabelRes = R.string.share_shortcut_music_short,
                 longLabelRes = R.string.share_shortcut_music_long,
                 iconRes = R.drawable.ic_shortcut_music,
-                rank = 2,
+                rank = 1,
                 category = VaultCategory.MUSIC,
                 exportToGalleryOnly = false
             )
 
-            val galleryShortcut = buildShortcut(
-                context = context,
-                id = SHORTCUT_GALLERY,
-                shortLabelRes = R.string.share_shortcut_gallery_short,
-                longLabelRes = R.string.share_shortcut_gallery_long,
-                iconRes = R.drawable.ic_shortcut_gallery,
-                rank = 3,
-                category = VaultCategory.SFW,
-                exportToGalleryOnly = true
-            )
-
             ShortcutManagerCompat.setDynamicShortcuts(
                 context,
-                listOf(sfwShortcut, nsfwShortcut, musicShortcut, galleryShortcut)
+                listOf(nsfwShortcut, musicShortcut)
             )
         }
     }
@@ -89,8 +68,13 @@ object DirectShareHelper {
     }
 
     fun reportUsed(context: Context, category: VaultCategory, exportToGalleryOnly: Boolean) {
+        if (exportToGalleryOnly) return
+        val shortcutId = when (category) {
+            VaultCategory.NSFW -> SHORTCUT_NSFW
+            VaultCategory.MUSIC -> SHORTCUT_MUSIC
+            VaultCategory.SFW -> return
+        }
         runCatching {
-            val shortcutId = shortcutIdFor(category, exportToGalleryOnly)
             ShortcutManagerCompat.reportShortcutUsed(context, shortcutId)
         }
     }

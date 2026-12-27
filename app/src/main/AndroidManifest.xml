@@ -51,7 +51,13 @@
             android:launchMode="singleTop"
             android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@style/Theme.ReelVault.Transparent" />
+            android:theme="@style/Theme.ReelVault.Transparent">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
 
         <!-- 4 distinct one-tap Android Sharesheet entries (bypasses the 2-shortcut Direct Share cap) -->
         <activity-alias

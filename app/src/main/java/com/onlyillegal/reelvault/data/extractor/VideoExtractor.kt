@@ -44,5 +44,11 @@ interface VideoExtractor {
         cookiesFile: File?
     ): Result<List<String>> = Result.success(emptyList())
 
+    suspend fun expandYouTubeSourceUrls(
+        url: String,
+        itemCount: Int,
+        cookiesFile: File? = null
+    ): Result<List<String>> = expandPlaylistUrls(url, cookiesFile).map { it.take(itemCount) }
+
     fun currentVersion(): String?
 }

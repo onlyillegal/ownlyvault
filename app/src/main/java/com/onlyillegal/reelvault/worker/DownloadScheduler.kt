@@ -235,6 +235,43 @@ class DownloadScheduler(
         }
     }
 
+    /**
+     * Enqueues a single already-resolved URL (used by manual BulkImportWorker) directly
+     * into DownloadWorker with NetworkType.CONNECTED only (no Wi-Fi-only constraint).
+     */
+    suspend fun enqueueResolvedItem(
+        rawUrl: String,
+        category: VaultCategory
+    ): Boolean {
+        val url = (UrlUtils.extractFirstUrl(rawUrl) ?: rawUrl).trim()
+        if (!UrlUtils.isValidHttpUrl(url)) return false
+
+        val taskId = UUID.randomUUID().toString()
+        val platform = UrlUtils.inferPlatform(url)
+        val displayTitle = when (category) {
+            VaultCategory.NSFW -> "Private clip"
+            VaultCategory.MUSIC -> "$platform track"
+            VaultCategory.SFW -> "$platform clip"
+        }
+        taskDao.upsert(
+            DownloadTaskEntity(
+                id = taskId,
+                url = url,
+                category = category,
+                status = DownloadStatus.QUEUED,
+                progress = 0f,
+                title = displayTitle,
+                platform = platform
+            )
+        )
+        dispatchWork(
+            taskId = taskId,
+            url = url,
+            category = category
+        )
+        return true
+    }
+
     private suspend fun dispatchWork(
         taskId: String,
         url: String,

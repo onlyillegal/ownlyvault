@@ -23,4 +23,11 @@ class Converters {
     @TypeConverter
     fun toDownloadStatus(value: String): DownloadStatus =
         runCatching { DownloadStatus.valueOf(value) }.getOrDefault(DownloadStatus.QUEUED)
+
+    @TypeConverter
+    fun fromBulkPlatform(value: BulkPlatform): String = value.name
+
+    @TypeConverter
+    fun toBulkPlatform(value: String): BulkPlatform =
+        runCatching { BulkPlatform.valueOf(value) }.getOrDefault(BulkPlatform.REDDIT)
 }

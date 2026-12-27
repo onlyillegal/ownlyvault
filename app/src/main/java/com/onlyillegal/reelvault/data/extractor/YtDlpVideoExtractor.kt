@@ -3082,6 +3082,32 @@ class YtDlpVideoExtractor(
     override suspend fun expandPlaylistUrls(
         url: String,
         cookiesFile: File?
+    ): Result<List<String>> = expandYouTubeUrlsInternal(
+        url = url,
+        cookiesFile = cookiesFile,
+        playlistEnd = null,
+        isBulkSource = false
+    )
+
+    override suspend fun expandYouTubeSourceUrls(
+        url: String,
+        itemCount: Int,
+        cookiesFile: File?
+    ): Result<List<String>> = expandYouTubeUrlsInternal(
+        url = url,
+        cookiesFile = cookiesFile,
+        playlistEnd = itemCount.coerceIn(
+            BulkImportHelpers.MIN_ITEM_COUNT,
+            BulkImportHelpers.MAX_ITEM_COUNT
+        ),
+        isBulkSource = true
+    )
+
+    private suspend fun expandYouTubeUrlsInternal(
+        url: String,
+        cookiesFile: File?,
+        playlistEnd: Int?,
+        isBulkSource: Boolean
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
             val isMusic = UrlUtils.isMusicYouTubeUrl(url)
@@ -3089,7 +3115,9 @@ class YtDlpVideoExtractor(
             if (UrlUtils.isRadioOrMixPlaylistId(listId)) {
                 throw ExtractorException("Mix/Radio playlists (RD*) are not supported", url)
             }
-            val targetUrl = if (UrlUtils.isYouTubePlaylistUrl(url)) {
+            val targetUrl = if (isBulkSource) {
+                BulkImportHelpers.normalizeYouTubeSourceUrl(url).getOrThrow()
+            } else if (UrlUtils.isYouTubePlaylistUrl(url)) {
                 UrlUtils.canonicalizeYouTubePlaylistUrl(url)
             } else {
                 url.trim()
@@ -3220,6 +3248,9 @@ class YtDlpVideoExtractor(
             fun runExpandAttempt(useCookies: Boolean): Pair<List<String>, String> {
                 val request = YoutubeDLRequest(targetUrl).apply {
                     addOption("--flat-playlist")
+                    if (playlistEnd != null) {
+                        addOption("--playlist-end", playlistEnd.toString())
+                    }
                     addOption("--dump-single-json")
                     addOption("--yes-playlist")
                     addOption("--ignore-errors")
@@ -3243,10 +3274,12 @@ class YtDlpVideoExtractor(
                 val entries = root.optJSONArray("entries") ?: JSONArray()
                 val urls = LinkedHashSet<String>()
                 for (i in 0 until entries.length()) {
+                    if (playlistEnd != null && urls.size >= playlistEnd) break
                     val entry = entries.optJSONObject(i) ?: continue
                     val rawUrl = entry.optString("url").trim()
                     val webpageUrl = entry.optString("webpage_url").trim()
                     val id = entry.optString("id").trim()
+                    if (UrlUtils.isRadioOrMixPlaylistId(id)) continue
                     val resolved = when {
                         rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true) -> rawUrl
                         webpageUrl.startsWith("http://", true) || webpageUrl.startsWith("https://", true) -> webpageUrl
@@ -3256,7 +3289,10 @@ class YtDlpVideoExtractor(
                         rawUrl.isNotBlank() && !rawUrl.contains('/') -> "https://www.youtube.com/watch?v=$rawUrl"
                         else -> ""
                     }
-                    if (resolved.isNotBlank() && UrlUtils.isValidHttpUrl(resolved)) {
+                    if (resolved.isNotBlank() &&
+                        UrlUtils.isValidHttpUrl(resolved) &&
+                        !UrlUtils.isRadioOrMixPlaylistId(UrlUtils.extractYouTubePlaylistId(resolved))
+                    ) {
                         urls.add(resolved)
                     }
                 }
@@ -3390,14 +3426,18 @@ class YtDlpVideoExtractor(
                 // 3. Direct native OkHttp InnerTube browse JSON API fallback (never bail on yt-dlp tab errors)
                 if (listId != null && !UrlUtils.isRadioOrMixPlaylistId(listId)) {
                     val (innerTubeUrls, innerTubeErr) = tryInnerTubeBrowsePlaylist(listId)
-                    if (innerTubeUrls.isNotEmpty()) return@runCatching innerTubeUrls
+                    if (innerTubeUrls.isNotEmpty()) {
+                        return@runCatching if (playlistEnd != null) innerTubeUrls.take(playlistEnd) else innerTubeUrls
+                    }
                     val detail = innerTubeErr ?: "0 entries found"
                     logLines.add("[InnerTube browse] $detail")
                     stageSummaries.add("InnerTube: $detail")
 
                     // 4. Native OkHttp HTML parser fallback (CONSENT=YES+cb + both renderers + ytInitialData JSON walk)
                     val (htmlUrls, htmlErr) = tryOkHttpPlaylistHtmlFallback(listId)
-                    if (htmlUrls.isNotEmpty()) return@runCatching htmlUrls
+                    if (htmlUrls.isNotEmpty()) {
+                        return@runCatching if (playlistEnd != null) htmlUrls.take(playlistEnd) else htmlUrls
+                    }
                     val htmlDetail = htmlErr ?: "0 entries found"
                     logLines.add("[HTML fallback] $htmlDetail")
                     stageSummaries.add("HTML: $htmlDetail")

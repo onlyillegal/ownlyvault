@@ -1,0 +1,126 @@
+package com.onlyillegal.reelvault
+
+import com.onlyillegal.reelvault.data.db.RedditSort
+import com.onlyillegal.reelvault.data.db.VaultCategory
+import com.onlyillegal.reelvault.data.extractor.BulkImportHelpers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BulkImportHelpersTest {
+
+    @Test
+    fun normalizesRedditSubredditsFromAllForms() {
+        assertEquals("videos", BulkImportHelpers.normalizeRedditSubreddit("r/videos"))
+        assertEquals("videos", BulkImportHelpers.normalizeRedditSubreddit("/r/videos/"))
+        assertEquals("videos", BulkImportHelpers.normalizeRedditSubreddit("videos"))
+        assertEquals("pics", BulkImportHelpers.normalizeRedditSubreddit("https://www.reddit.com/r/pics/top/?t=week"))
+        assertEquals("gifs", BulkImportHelpers.normalizeRedditSubreddit("https://old.reddit.com/r/gifs/hot"))
+        assertNull(BulkImportHelpers.normalizeRedditSubreddit("https://www.instagram.com/reel/abc/"))
+        assertNull(BulkImportHelpers.normalizeRedditSubreddit(""))
+        assertEquals("r/videos", BulkImportHelpers.formatRedditDisplayName("https://reddit.com/r/videos/"))
+    }
+
+    @Test
+    fun buildsRedditListingUrlsWithHeadroom() {
+        assertEquals(
+            "https://old.reddit.com/r/aww/hot.json?raw_json=1&limit=30",
+            BulkImportHelpers.buildRedditListingUrl("r/aww", RedditSort.HOT, itemCount = 10, videosOnly = true)
+        )
+        assertEquals(
+            "https://old.reddit.com/r/aww/top.json?t=week&raw_json=1&limit=60&after=t3_xyz",
+            BulkImportHelpers.buildRedditListingUrl(
+                "aww",
+                RedditSort.TOP_WEEK,
+                itemCount = 20,
+                videosOnly = true,
+                afterToken = "t3_xyz"
+            )
+        )
+        assertEquals(
+            "https://www.reddit.com/r/pics/top.json?t=month&raw_json=1&limit=25",
+            BulkImportHelpers.buildRedditListingUrl(
+                "r/pics",
+                RedditSort.TOP_MONTH,
+                itemCount = 5,
+                videosOnly = false,
+                host = "www.reddit.com"
+            )
+        )
+        assertEquals(
+            "https://old.reddit.com/r/funny/new.json?raw_json=1&limit=100",
+            BulkImportHelpers.buildRedditListingUrl("r/funny", RedditSort.NEW, itemCount = 50, videosOnly = true)
+        )
+    }
+
+    @Test
+    fun normalizesYouTubeHandlesChannelsAndPlaylists() {
+        assertEquals(
+            "https://www.youtube.com/@veritasium/videos",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("@veritasium").getOrNull()
+        )
+        assertEquals(
+            "https://www.youtube.com/@veritasium/videos",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("veritasium").getOrNull()
+        )
+        assertEquals(
+            "https://www.youtube.com/@mkbhd/shorts",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("https://www.youtube.com/@mkbhd/shorts").getOrNull()
+        )
+        assertEquals(
+            "https://www.youtube.com/playlist?list=PL1234567890",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("https://music.youtube.com/playlist?list=PL1234567890&si=abc").getOrNull()
+        )
+        assertTrue(
+            BulkImportHelpers.normalizeYouTubeSourceUrl("https://www.youtube.com/playlist?list=RD12345").isFailure
+        )
+        assertTrue(
+            BulkImportHelpers.normalizeYouTubeSourceUrl("https://www.instagram.com/someuser/").isFailure
+        )
+    }
+
+    @Test
+    fun computesCanonicalDedupKeys() {
+        assertEquals(
+            "reddit:1abcde",
+            BulkImportHelpers.dedupKeyForUrl("https://old.reddit.com/r/videos/comments/1abcde/cool_title/")
+        )
+        assertEquals(
+            "reddit:1abcde",
+            BulkImportHelpers.dedupKeyForUrl("https://www.reddit.com/r/videos/comments/1abcde/different_slug/?ref=share")
+        )
+        assertEquals(
+            "youtube:dQw4w9WgXcQ",
+            BulkImportHelpers.dedupKeyForUrl("https://youtu.be/dQw4w9WgXcQ?si=xyz")
+        )
+        assertEquals(
+            "youtube:dQw4w9WgXcQ",
+            BulkImportHelpers.dedupKeyForUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s")
+        )
+        assertEquals(
+            "youtube:dQw4w9WgXcQ",
+            BulkImportHelpers.dedupKeyForUrl("https://www.youtube.com/shorts/dQw4w9WgXcQ")
+        )
+    }
+
+    @Test
+    fun buildsClearSummaryMessages() {
+        assertEquals(
+            "Added 24 new items to Private (skipped 6 duplicates)",
+            BulkImportHelpers.buildSummaryMessage(24, 6, VaultCategory.NSFW)
+        )
+        assertEquals(
+            "Added 1 new item to Vault",
+            BulkImportHelpers.buildSummaryMessage(1, 0, VaultCategory.SFW)
+        )
+        assertEquals(
+            "No new items for Music (skipped 5 duplicates)",
+            BulkImportHelpers.buildSummaryMessage(0, 5, VaultCategory.MUSIC)
+        )
+        assertEquals(
+            "3 Reddit · 2 YouTube",
+            BulkImportHelpers.formatSourceSummary(3, 2)
+        )
+    }
+}

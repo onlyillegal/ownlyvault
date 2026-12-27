@@ -1,0 +1,258 @@
+package com.onlyillegal.reelvault.data.extractor
+
+import com.onlyillegal.reelvault.data.db.RedditSort
+import com.onlyillegal.reelvault.data.db.VaultCategory
+import java.net.URI
+
+/**
+ * Pure-Kotlin helpers for manual Bulk Import Presets (Reddit + YouTube only).
+ * Kept free of Android/org.json dependencies so JVM unit tests run cleanly.
+ */
+object BulkImportHelpers {
+
+    val PRESET_COUNT_CHIPS: List<Int> = listOf(5, 10, 20, 30, 50)
+    const val MIN_ITEM_COUNT = 1
+    const val MAX_ITEM_COUNT = 100
+
+    private val SUBREDDIT_NAME_REGEX = Regex("""^[A-Za-z0-9_]{2,40}$""")
+    private val SUBREDDIT_URL_REGEX = Regex("""/r/([A-Za-z0-9_]{2,40})""", RegexOption.IGNORE_CASE)
+    private val REDDIT_POST_ID_REGEX = Regex("""/comments/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
+    private val YOUTUBE_VIDEO_ID_QUERY_REGEX = Regex("""(?:^|&)v=([A-Za-z0-9_-]{11})(?:&|$)""")
+    private val YOUTUBE_VIDEO_ID_PATH_REGEX = Regex("""/(?:shorts|embed|live|v)/([A-Za-z0-9_-]{11})(?:[/?#]|$)""")
+    private val YOUTUBE_BARE_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
+    private val YOUTUBE_HANDLE_REGEX = Regex("""^@?[A-Za-z0-9_.\-]{3,60}$""")
+    private val YOUTUBE_TAB_PATH_REGEX = Regex("""/(?:videos|shorts|streams|playlists|featured|releases|podcasts)/?$""", RegexOption.IGNORE_CASE)
+
+    fun normalizeRedditSubreddit(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (UrlUtils.isInstagramUrl(trimmed)) return null
+
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            val host = uri.host?.lowercase().orEmpty()
+            if (!host.contains("reddit.com")) return null
+            val match = SUBREDDIT_URL_REGEX.find(uri.path.orEmpty()) ?: return null
+            return match.groupValues[1].takeIf { SUBREDDIT_NAME_REGEX.matches(it) }
+        }
+
+        val cleaned = trimmed
+            .removePrefix("/")
+            .removePrefix("r/")
+            .removePrefix("R/")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim()
+        return cleaned.takeIf { SUBREDDIT_NAME_REGEX.matches(it) }
+    }
+
+    fun formatRedditDisplayName(rawOrNormalized: String): String {
+        val sub = normalizeRedditSubreddit(rawOrNormalized) ?: rawOrNormalized.trim().removePrefix("r/")
+        return "r/$sub"
+    }
+
+    fun redditFetchLimit(itemCount: Int, videosOnly: Boolean): Int {
+        val clamped = itemCount.coerceIn(MIN_ITEM_COUNT, MAX_ITEM_COUNT)
+        val multiplier = if (videosOnly) 3 else 2
+        return (clamped * multiplier).coerceIn(25, 100)
+    }
+
+    fun buildRedditListingUrl(
+        handleOrUrl: String,
+        sort: RedditSort,
+        itemCount: Int,
+        videosOnly: Boolean,
+        host: String = RedditFallbackHelpers.OLD_REDDIT_HOST,
+        afterToken: String? = null
+    ): String? {
+        val sub = normalizeRedditSubreddit(handleOrUrl) ?: return null
+        val limit = redditFetchLimit(itemCount, videosOnly)
+        val base = when (sort) {
+            RedditSort.HOT -> "https://$host/r/$sub/hot.json?raw_json=1&limit=$limit"
+            RedditSort.TOP_WEEK -> "https://$host/r/$sub/top.json?t=week&raw_json=1&limit=$limit"
+            RedditSort.TOP_MONTH -> "https://$host/r/$sub/top.json?t=month&raw_json=1&limit=$limit"
+            RedditSort.NEW -> "https://$host/r/$sub/new.json?raw_json=1&limit=$limit"
+        }
+        val cleanAfter = afterToken?.trim()?.takeIf { it.isNotEmpty() }
+        return if (cleanAfter != null) "$base&after=$cleanAfter" else base
+    }
+
+    fun normalizeRedditPermalink(rawPermalink: String?): String? {
+        val clean = rawPermalink?.trim()?.substringBefore('?')?.substringBefore('#') ?: return null
+        if (clean.isEmpty()) return null
+        return if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) {
+            clean
+        } else {
+            val path = if (clean.startsWith("/")) clean else "/$clean"
+            "https://www.reddit.com$path"
+        }
+    }
+
+    /**
+     * Validates and normalizes a YouTube handle (`@name`), channel URL, or playlist URL.
+     * Explicitly rejects Instagram URLs and infinite `RD*` Mix/Radio playlists.
+     */
+    fun normalizeYouTubeSourceUrl(raw: String): Result<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a YouTube @handle, channel URL, or playlist URL"))
+        }
+        if (UrlUtils.isInstagramUrl(trimmed)) {
+            return Result.failure(IllegalArgumentException("Instagram is not supported in Bulk Import"))
+        }
+
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            val uri = runCatching { URI(trimmed) }.getOrNull()
+                ?: return Result.failure(IllegalArgumentException("Invalid YouTube URL"))
+            val host = uri.host?.lowercase().orEmpty()
+            if (!host.contains("youtube.com") && !host.contains("youtu.be")) {
+                return Result.failure(IllegalArgumentException("Only YouTube URLs or @handles are supported"))
+            }
+            val listId = UrlUtils.extractYouTubePlaylistId(trimmed)
+            if (UrlUtils.isRadioOrMixPlaylistId(listId)) {
+                return Result.failure(IllegalArgumentException("Mix/Radio playlists (RD*) are not supported"))
+            }
+            if (UrlUtils.isYouTubePlaylistUrl(trimmed)) {
+                return Result.success(UrlUtils.canonicalizeYouTubePlaylistUrl(trimmed))
+            }
+            val path = uri.path.orEmpty().trimEnd('/')
+            val isChannelLike = path.startsWith("/@") ||
+                path.startsWith("/channel/") ||
+                path.startsWith("/c/") ||
+                path.startsWith("/user/")
+            return if (isChannelLike && !YOUTUBE_TAB_PATH_REGEX.containsMatchIn(path)) {
+                val baseHost = if (host.contains("music.youtube.com")) "https://music.youtube.com" else "https://www.youtube.com"
+                Result.success("$baseHost$path/videos")
+            } else {
+                Result.success(trimmed)
+            }
+        }
+
+        val handleCandidate = if (trimmed.startsWith("@")) trimmed else "@$trimmed"
+        if (!trimmed.contains('/') && !trimmed.contains(' ') && YOUTUBE_HANDLE_REGEX.matches(handleCandidate)) {
+            return Result.success("https://www.youtube.com/$handleCandidate/videos")
+        }
+
+        return Result.failure(IllegalArgumentException("Enter a valid YouTube @handle, channel URL, or playlist URL"))
+    }
+
+    fun formatYouTubeDisplayName(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "YouTube"
+        if (trimmed.startsWith("@") && !trimmed.contains('/')) return trimmed
+        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            val listId = UrlUtils.extractYouTubePlaylistId(trimmed)
+            if (UrlUtils.isYouTubePlaylistUrl(trimmed) && !listId.isNullOrBlank()) {
+                val shortId = if (listId.length > 10) "${listId.take(8)}…" else listId
+                return "Playlist $shortId"
+            }
+            val uri = runCatching { URI(trimmed) }.getOrNull()
+            val segments = uri?.path?.split('/')?.filter { it.isNotBlank() }.orEmpty()
+            val handle = segments.firstOrNull { it.startsWith("@") }
+            if (handle != null) return handle
+            val cleaned = segments.filterNot {
+                it.equals("videos", true) ||
+                    it.equals("shorts", true) ||
+                    it.equals("streams", true) ||
+                    it.equals("playlists", true) ||
+                    it.equals("featured", true) ||
+                    it.equals("channel", true) ||
+                    it.equals("c", true) ||
+                    it.equals("user", true)
+            }.lastOrNull()
+            if (!cleaned.isNullOrBlank()) return cleaned
+        }
+        return if (!trimmed.startsWith("@") && !trimmed.contains('/')) "@$trimmed" else trimmed.take(40)
+    }
+
+    fun clampItemCount(raw: String, fallback: Int = 10): Int {
+        val parsed = raw.trim().toIntOrNull() ?: return fallback.coerceIn(MIN_ITEM_COUNT, MAX_ITEM_COUNT)
+        return parsed.coerceIn(MIN_ITEM_COUNT, MAX_ITEM_COUNT)
+    }
+
+    /**
+     * Produces a canonical deduplication key so equivalent URLs (e.g. old.reddit vs www.reddit,
+     * youtu.be vs youtube.com/watch?v=...) are recognized as already saved.
+     */
+    fun dedupKeyForUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+        val host = uri?.host?.lowercase().orEmpty()
+        val path = uri?.path.orEmpty()
+        val query = uri?.rawQuery.orEmpty()
+
+        if (host.contains("reddit.com")) {
+            REDDIT_POST_ID_REGEX.find(path)?.groupValues?.getOrNull(1)?.let { postId ->
+                return "reddit:${postId.lowercase()}"
+            }
+        }
+
+        if (host.contains("youtu.be")) {
+            val id = path.trim('/').substringBefore('/').substringBefore('?')
+            if (YOUTUBE_BARE_ID_REGEX.matches(id)) {
+                return "youtube:$id"
+            }
+        } else if (host.contains("youtube.com")) {
+            YOUTUBE_VIDEO_ID_QUERY_REGEX.find(query)?.groupValues?.getOrNull(1)?.let { id ->
+                return "youtube:$id"
+            }
+            YOUTUBE_VIDEO_ID_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)?.let { id ->
+                return "youtube:$id"
+            }
+        }
+
+        return trimmed
+            .substringBefore('#')
+            .trimEnd('/')
+            .replaceFirst(Regex("""^http://""", RegexOption.IGNORE_CASE), "https://")
+            .lowercase()
+    }
+
+    fun targetVaultLabel(category: VaultCategory): String = when (category) {
+        VaultCategory.SFW -> "Vault"
+        VaultCategory.NSFW -> "Private"
+        VaultCategory.MUSIC -> "Music"
+    }
+
+    fun buildSummaryMessage(
+        addedCount: Int,
+        skippedCount: Int,
+        targetCategory: VaultCategory,
+        failedSources: Int = 0
+    ): String {
+        val vault = targetVaultLabel(targetCategory)
+        val itemWord = if (addedCount == 1) "item" else "items"
+        val dupWord = if (skippedCount == 1) "duplicate" else "duplicates"
+        val base = when {
+            addedCount == 0 && skippedCount > 0 ->
+                "No new items for $vault (skipped $skippedCount $dupWord)"
+            addedCount == 0 && failedSources > 0 ->
+                "Could not load items for $vault ($failedSources source${if (failedSources == 1) "" else "s"} failed)"
+            addedCount == 0 ->
+                "No matching items found for $vault"
+            skippedCount > 0 ->
+                "Added $addedCount new $itemWord to $vault (skipped $skippedCount $dupWord)"
+            else ->
+                "Added $addedCount new $itemWord to $vault"
+        }
+        return if (addedCount > 0 && failedSources > 0) {
+            "$base · $failedSources source${if (failedSources == 1) "" else "s"} failed"
+        } else {
+            base
+        }
+    }
+
+    fun formatSourceSummary(redditCount: Int, youtubeCount: Int): String {
+        val parts = buildList {
+            if (redditCount > 0) add("$redditCount Reddit")
+            if (youtubeCount > 0) add("$youtubeCount YouTube")
+        }
+        return if (parts.isEmpty()) "No sources yet" else parts.joinToString(" · ")
+    }
+}

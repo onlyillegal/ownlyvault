@@ -35,6 +35,9 @@ interface ReelDao {
     @Query("SELECT * FROM reels")
     suspend fun getAll(): List<ReelEntity>
 
+    @Query("SELECT sourceUrl FROM reels")
+    suspend fun getAllSourceUrls(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(reel: ReelEntity)
 

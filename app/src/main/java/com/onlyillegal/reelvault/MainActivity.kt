@@ -62,6 +62,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.onlyillegal.reelvault.data.backup.BackupRestoreResult
 import com.onlyillegal.reelvault.data.backup.VaultBackupManager
+import com.onlyillegal.reelvault.data.db.BulkPresetEntity
+import com.onlyillegal.reelvault.data.db.BulkSourceEntity
 import com.onlyillegal.reelvault.data.db.MediaFilter
 import com.onlyillegal.reelvault.data.db.MediaType
 import com.onlyillegal.reelvault.data.db.PlaylistEntity
@@ -81,6 +83,7 @@ import com.onlyillegal.reelvault.ui.components.VaultTab
 import com.onlyillegal.reelvault.ui.player.MusicPlayerController
 import com.onlyillegal.reelvault.ui.player.PooledReelPlayer
 import com.onlyillegal.reelvault.ui.screens.AddScreen
+import com.onlyillegal.reelvault.ui.screens.BulkImportScreen
 import com.onlyillegal.reelvault.ui.screens.InAppBrowserScreen
 import com.onlyillegal.reelvault.ui.screens.MusicMiniPlayerBar
 import com.onlyillegal.reelvault.ui.screens.MusicScreen
@@ -256,6 +259,7 @@ class MainActivity : FragmentActivity() {
                 var isLandscapeFullscreen by remember { mutableStateOf(false) }
                 var showInAppBrowser by remember { mutableStateOf(false) }
                 var showBrowserYoutubeMode by remember { mutableStateOf(false) }
+                var showBulkImport by remember { mutableStateOf(false) }
 
                 // Locked section gate state
                 var isNsfwUnlocked by remember { mutableStateOf(false) }
@@ -351,6 +355,9 @@ class MainActivity : FragmentActivity() {
                     isLandscapeFullscreen = false
                     if (activeTab == VaultTab.SFW) sfwViewMode = SectionViewMode.Grid
                     if (activeTab == VaultTab.NSFW) nsfwViewMode = SectionViewMode.Grid
+                }
+                BackHandler(enabled = activeTab == VaultTab.ADD && showBulkImport) {
+                    showBulkImport = false
                 }
 
                 // Dynamic FLAG_SECURE hardening
@@ -720,6 +727,7 @@ class MainActivity : FragmentActivity() {
                     isFullscreen = false
                     isLandscapeFullscreen = false
                     showInAppBrowser = false
+                    showBulkImport = false
                     showNowPlaying = false
                     when (target) {
                         VaultCategory.SFW.name -> {
@@ -1375,8 +1383,9 @@ class MainActivity : FragmentActivity() {
 
                         // Persistent Mini-Player Bar + Floating 5-icon Liquid Glass Dock
                         val browserHidesDock = showInAppBrowser && !showBrowserYoutubeMode
+                        val bulkImportHidesDock = activeTab == VaultTab.ADD && showBulkImport
                         val showDockAndMiniPlayer =
-                            !isFullscreen && !isLandscapeFullscreen && !inWatchVideo && !browserHidesDock && !showNowPlaying
+                            !isFullscreen && !isLandscapeFullscreen && !inWatchVideo && !browserHidesDock && !bulkImportHidesDock && !showNowPlaying
                         AnimatedVisibility(
                             visible = showDockAndMiniPlayer,
                             enter = fadeIn(),
@@ -1407,6 +1416,7 @@ class MainActivity : FragmentActivity() {
                                         isLandscapeFullscreen = false
                                         showInAppBrowser = false
                                         showBrowserYoutubeMode = false
+                                        showBulkImport = false
                                         when (tab) {
                                             VaultTab.SFW -> {
                                                 activeTab = VaultTab.SFW

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Public
@@ -209,32 +210,55 @@ fun AddScreen(
                 )
             }
 
-            // 1. Hero Bento Card: + ADD LINK (Indigo #6B73FF)
-            item(key = "bento_add_link") {
-                BentoActionCard(
-                    title = if (inputVisible) "PASTE LINK" else "+ ADD LINK",
-                    subtitle = "Auto-detects clipboard links & RV1 packs",
-                    icon = if (inputVisible) Icons.Rounded.ContentPaste else Icons.Rounded.Add,
-                    containerColor = VaultColors.PopIndigo,
-                    contentColor = VaultColors.LightInk,
-                    subtitleColor = Color.White.copy(alpha = 0.82f),
-                    iconBadgeColor = Color.White.copy(alpha = 0.20f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(124.dp),
-                    onClick = ::triggerAddLink
-                )
-            }
-
-            // 2 & 3. Bento Row: BROWSE & GRAB (Marigold #F9C952) → YOUTUBE (Coral #FF6550)
-            item(key = "bento_browser_row") {
+            // 2x2 Pop-Color Bento Tile Grid
+            item(key = "bento_grid_row_top") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Top-Left: ADD LINK (Indigo #6B73FF)
                     BentoActionCard(
-                        title = "BROWSE\n& GRAB",
-                        subtitle = "Sniff streams",
+                        title = "ADD LINK",
+                        subtitle = if (inputVisible) "Paste link or RV1:" else "Links, playlists, RV1:",
+                        icon = if (inputVisible) Icons.Rounded.ContentPaste else Icons.Rounded.Add,
+                        containerColor = VaultColors.PopIndigo,
+                        contentColor = VaultColors.LightInk,
+                        subtitleColor = Color.White.copy(alpha = 0.84f),
+                        iconBadgeColor = Color.White.copy(alpha = 0.20f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(154.dp),
+                        onClick = ::triggerAddLink
+                    )
+                    // Top-Right: BULK IMPORT (Sage #C8D9CE)
+                    BentoActionCard(
+                        title = "BULK\nIMPORT",
+                        subtitle = "Reddit & YouTube",
+                        icon = Icons.Rounded.LibraryAdd,
+                        containerColor = VaultColors.PopSage,
+                        contentColor = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        iconBadgeColor = VaultColors.DarkInk.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(154.dp),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenBulkImport()
+                        }
+                    )
+                }
+            }
+
+            item(key = "bento_grid_row_bottom") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Bottom-Left: BROWSER (Marigold #F9C952)
+                    BentoActionCard(
+                        title = "BROWSER",
+                        subtitle = "Browse & Grab",
                         icon = Icons.Rounded.Public,
                         containerColor = VaultColors.PopMarigold,
                         contentColor = VaultColors.DarkInk,
@@ -242,15 +266,16 @@ fun AddScreen(
                         iconBadgeColor = VaultColors.DarkInk.copy(alpha = 0.12f),
                         modifier = Modifier
                             .weight(1f)
-                            .height(148.dp),
+                            .height(154.dp),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenBrowser()
                         }
                     )
+                    // Bottom-Right: YOUTUBE (Coral #FF6550)
                     BentoActionCard(
                         title = "YOUTUBE",
-                        subtitle = "Ad-free mode",
+                        subtitle = "Chromeless mode",
                         icon = Icons.Rounded.SmartDisplay,
                         containerColor = VaultColors.PopCoral,
                         contentColor = VaultColors.DarkInk,
@@ -258,7 +283,7 @@ fun AddScreen(
                         iconBadgeColor = VaultColors.DarkInk.copy(alpha = 0.12f),
                         modifier = Modifier
                             .weight(1f)
-                            .height(148.dp),
+                            .height(154.dp),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenYouTube()
@@ -789,7 +814,7 @@ private fun BentoActionCard(
             .bounceClick(pressedScale = 0.96f, haptic = true, onClick = onClick)
             .clip(VaultShapes.BentoHero)
             .background(containerColor)
-            .padding(18.dp)
+            .padding(16.dp)
     ) {
         Row(
             modifier = Modifier
@@ -813,7 +838,7 @@ private fun BentoActionCard(
                 )
             }
             BentoArrowBadge(
-                size = 36.dp,
+                size = 34.dp,
                 containerColor = VaultColors.PopWhite,
                 iconTint = VaultColors.DarkInk
             )
@@ -828,8 +853,8 @@ private fun BentoActionCard(
                 text = title,
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontWeight = FontWeight.Black,
-                    fontSize = 19.sp,
-                    lineHeight = 21.sp,
+                    fontSize = 17.5.sp,
+                    lineHeight = 20.sp,
                     letterSpacing = 0.4.sp
                 ),
                 color = contentColor,

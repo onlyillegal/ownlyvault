@@ -233,4 +233,76 @@ class BulkImportHelpersTest {
             BulkImportHelpers.formatRedditWebViewCombinedError("HTML block", "error")
         )
     }
+
+    @Test
+    fun extractsYouTubeChannelIdsAndDerivesUploadPlaylists() {
+        assertTrue(BulkImportHelpers.isYouTubeChannelUrl("https://www.youtube.com/@trippykitchen/videos"))
+        assertTrue(BulkImportHelpers.isYouTubeChannelUrl("https://www.youtube.com/@trippykitchen/shorts"))
+        assertTrue(BulkImportHelpers.isYouTubeChannelUrl("https://www.youtube.com/channel/UCabc123_-99"))
+        assertTrue(!BulkImportHelpers.isYouTubeChannelUrl("https://www.youtube.com/playlist?list=PL1234567890"))
+        assertTrue(BulkImportHelpers.isYouTubeShortsChannelUrl("https://www.youtube.com/@trippykitchen/shorts"))
+        assertTrue(!BulkImportHelpers.isYouTubeShortsChannelUrl("https://www.youtube.com/@trippykitchen/videos"))
+
+        assertEquals(
+            "UCabc123_-99",
+            BulkImportHelpers.extractYouTubeChannelIdFromUrl("https://www.youtube.com/channel/UCabc123_-99/shorts")
+        )
+        assertNull(BulkImportHelpers.extractYouTubeChannelIdFromUrl("https://www.youtube.com/@trippykitchen/videos"))
+
+        assertEquals(
+            "UCext12345",
+            BulkImportHelpers.extractYouTubeChannelIdFromHtml("""{"externalId":"UCext12345","title":"Test"}""")
+        )
+        assertEquals(
+            "UCchn67890",
+            BulkImportHelpers.extractYouTubeChannelIdFromHtml("""{"channelId":"UCchn67890"}""")
+        )
+        assertEquals(
+            "UCmeta1122",
+            BulkImportHelpers.extractYouTubeChannelIdFromHtml("""<meta itemprop="channelId" content="UCmeta1122">""")
+        )
+
+        assertEquals(
+            listOf("UUSHxyz123", "UUxyz123"),
+            BulkImportHelpers.deriveYouTubeChannelPlaylistIds("UCxyz123", shortsOnly = true)
+        )
+        assertEquals(
+            listOf("UUxyz123"),
+            BulkImportHelpers.deriveYouTubeChannelPlaylistIds("UCxyz123", shortsOnly = false)
+        )
+    }
+
+    @Test
+    fun parsesYouTubeHtmlAndAtomFeedVideoIdsInOrder() {
+        val html = """
+            <script>var ytInitialData = {"a":{"videoId":"abcdefghijk"},"b":{"videoId":"abcdefghijk"},"c":{"videoId":"12345678901"},"d":{"videoId":"ZZZZZZZZZZZ"}};</script>
+        """.trimIndent()
+        assertEquals(
+            listOf("abcdefghijk", "12345678901"),
+            BulkImportHelpers.extractYouTubeVideoIdsFromHtml(html, itemCount = 2)
+        )
+
+        val feedXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015">
+              <entry><yt:videoId>vid00000001</yt:videoId></entry>
+              <entry><yt:videoId>vid00000001</yt:videoId></entry>
+              <entry><yt:videoId>vid00000002</yt:videoId></entry>
+              <entry><yt:videoId>vid00000003</yt:videoId></entry>
+            </feed>
+        """.trimIndent()
+        assertEquals(
+            listOf("vid00000001", "vid00000002"),
+            BulkImportHelpers.parseYouTubeFeedVideoIds(feedXml, itemCount = 2)
+        )
+
+        assertEquals(
+            "https://www.youtube.com/shorts/vid00000001",
+            BulkImportHelpers.canonicalYouTubeVideoUrl("vid00000001", shorts = true)
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=vid00000001",
+            BulkImportHelpers.canonicalYouTubeVideoUrl("vid00000001", shorts = false)
+        )
+    }
 }

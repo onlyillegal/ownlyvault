@@ -218,6 +218,93 @@ object BulkImportHelpers {
         return Result.failure(IllegalArgumentException("Enter a valid YouTube @handle, channel URL, or playlist URL"))
     }
 
+    private val YOUTUBE_CHANNEL_PATH_REGEX = Regex("""^/(?:@|channel/|c/|user/)""", RegexOption.IGNORE_CASE)
+    private val YOUTUBE_CHANNEL_ID_PATH_REGEX = Regex("""/channel/(UC[\w-]+)""", RegexOption.IGNORE_CASE)
+    private val YOUTUBE_EXTERNAL_ID_REGEX = Regex(""""externalId"\s*:\s*"(UC[\w-]+)"""")
+    private val YOUTUBE_CHANNEL_ID_JSON_REGEX = Regex(""""channelId"\s*:\s*"(UC[\w-]+)"""")
+    private val YOUTUBE_CHANNEL_ID_META_REGEX = Regex("""itemprop\s*=\s*["']channelId["'][^>]*content\s*=\s*["'](UC[\w-]+)["']""", RegexOption.IGNORE_CASE)
+    private val YOUTUBE_CHANNEL_ID_META_REV_REGEX = Regex("""content\s*=\s*["'](UC[\w-]+)["'][^>]*itemprop\s*=\s*["']channelId["']""", RegexOption.IGNORE_CASE)
+    private val YOUTUBE_VIDEO_ID_JSON_REGEX = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
+    private val YOUTUBE_FEED_VIDEO_ID_REGEX = Regex("""<yt:videoId>\s*([A-Za-z0-9_-]{11})\s*</yt:videoId>""", RegexOption.IGNORE_CASE)
+
+    fun isYouTubeChannelUrl(url: String): Boolean {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        if (!host.contains("youtube.com")) return false
+        if (UrlUtils.isYouTubePlaylistUrl(url)) return false
+        return YOUTUBE_CHANNEL_PATH_REGEX.containsMatchIn(uri.path.orEmpty())
+    }
+
+    fun isYouTubeShortsChannelUrl(url: String): Boolean {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        if (!host.contains("youtube.com")) return false
+        return uri.path.orEmpty().trimEnd('/').endsWith("/shorts", ignoreCase = true)
+    }
+
+    fun extractYouTubeChannelIdFromUrl(url: String): String? {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
+        return YOUTUBE_CHANNEL_ID_PATH_REGEX.find(uri.path.orEmpty())?.groupValues?.getOrNull(1)
+    }
+
+    fun extractYouTubeChannelIdFromHtml(html: String): String? {
+        if (html.isBlank()) return null
+        return YOUTUBE_EXTERNAL_ID_REGEX.find(html)?.groupValues?.getOrNull(1)
+            ?: YOUTUBE_CHANNEL_ID_JSON_REGEX.find(html)?.groupValues?.getOrNull(1)
+            ?: YOUTUBE_CHANNEL_ID_META_REGEX.find(html)?.groupValues?.getOrNull(1)
+            ?: YOUTUBE_CHANNEL_ID_META_REV_REGEX.find(html)?.groupValues?.getOrNull(1)
+    }
+
+    /**
+     * Converts a `UC...` channel ID into deterministic upload playlist IDs:
+     * - `/shorts` sources: `UUSH<suffix>` first (Shorts-only), then `UU<suffix>` (all uploads)
+     * - other channel sources: `UU<suffix>` (all uploads)
+     */
+    fun deriveYouTubeChannelPlaylistIds(channelId: String, shortsOnly: Boolean): List<String> {
+        val trimmed = channelId.trim()
+        if (!trimmed.startsWith("UC") || trimmed.length < 4) return emptyList()
+        val suffix = trimmed.substring(2)
+        val candidates = if (shortsOnly) {
+            listOf("UUSH$suffix", "UU$suffix")
+        } else {
+            listOf("UU$suffix")
+        }
+        return candidates.filterNot { UrlUtils.isRadioOrMixPlaylistId(it) }
+    }
+
+    fun extractYouTubeVideoIdsFromHtml(html: String, itemCount: Int): List<String> {
+        if (html.isBlank()) return emptyList()
+        val cap = itemCount.coerceIn(MIN_ITEM_COUNT, MAX_ITEM_COUNT)
+        val scope = UrlUtils.extractYtInitialDataJson(html) ?: html
+        val out = LinkedHashSet<String>()
+        for (match in YOUTUBE_VIDEO_ID_JSON_REGEX.findAll(scope)) {
+            if (out.size >= cap) break
+            out.add(match.groupValues[1])
+        }
+        return out.toList()
+    }
+
+    fun parseYouTubeFeedVideoIds(xmlBody: String, itemCount: Int): List<String> {
+        if (xmlBody.isBlank()) return emptyList()
+        val cap = itemCount.coerceIn(MIN_ITEM_COUNT, MAX_ITEM_COUNT)
+        val out = LinkedHashSet<String>()
+        for (match in YOUTUBE_FEED_VIDEO_ID_REGEX.findAll(xmlBody)) {
+            if (out.size >= cap) break
+            out.add(match.groupValues[1])
+        }
+        return out.toList()
+    }
+
+    fun canonicalYouTubeVideoUrl(
+        videoId: String,
+        shorts: Boolean = false,
+        isMusic: Boolean = false
+    ): String = when {
+        shorts -> "https://www.youtube.com/shorts/$videoId"
+        isMusic -> "https://music.youtube.com/watch?v=$videoId"
+        else -> "https://www.youtube.com/watch?v=$videoId"
+    }
+
     fun formatYouTubeDisplayName(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "YouTube"

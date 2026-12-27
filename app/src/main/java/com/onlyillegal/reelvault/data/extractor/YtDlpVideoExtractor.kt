@@ -3245,6 +3245,9 @@ class YtDlpVideoExtractor(
                 return ordered.toList()
             }
 
+            val isChannelUrl = BulkImportHelpers.isYouTubeChannelUrl(targetUrl)
+            val isShortsChannel = BulkImportHelpers.isYouTubeShortsChannelUrl(targetUrl)
+
             fun runExpandAttempt(useCookies: Boolean): Pair<List<String>, String> {
                 val request = YoutubeDLRequest(targetUrl).apply {
                     addOption("--flat-playlist")
@@ -3266,7 +3269,11 @@ class YtDlpVideoExtractor(
                 val response = YoutubeDL.getInstance().execute(request, "pl_${targetUrl.hashCode()}_$suffix")
                 val out = response.out.trim()
                 val err = response.err.trim()
-                if (out.isBlank()) return emptyList<String>() to err
+                val exitCode = response.exitCode
+                if (out.isBlank()) {
+                    val reason = err.ifBlank { if (exitCode != 0) "exit code $exitCode" else "0 entries" }
+                    return emptyList<String>() to reason
+                }
                 val jsonStart = out.indexOf('{')
                 if (jsonStart < 0) return emptyList<String>() to (err.ifBlank { out })
                 val root = runCatching { JSONObject(out.substring(jsonStart)) }.getOrNull()
@@ -3283,10 +3290,8 @@ class YtDlpVideoExtractor(
                     val resolved = when {
                         rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true) -> rawUrl
                         webpageUrl.startsWith("http://", true) || webpageUrl.startsWith("https://", true) -> webpageUrl
-                        id.isNotBlank() && isMusic -> "https://music.youtube.com/watch?v=$id"
-                        id.isNotBlank() -> "https://www.youtube.com/watch?v=$id"
-                        rawUrl.isNotBlank() && !rawUrl.contains('/') && isMusic -> "https://music.youtube.com/watch?v=$rawUrl"
-                        rawUrl.isNotBlank() && !rawUrl.contains('/') -> "https://www.youtube.com/watch?v=$rawUrl"
+                        id.isNotBlank() -> BulkImportHelpers.canonicalYouTubeVideoUrl(id, shorts = isShortsChannel, isMusic = isMusic)
+                        rawUrl.isNotBlank() && !rawUrl.contains('/') -> BulkImportHelpers.canonicalYouTubeVideoUrl(rawUrl, shorts = isShortsChannel, isMusic = isMusic)
                         else -> ""
                     }
                     if (resolved.isNotBlank() &&
@@ -3296,13 +3301,21 @@ class YtDlpVideoExtractor(
                         urls.add(resolved)
                     }
                 }
-                return urls.toList() to err
+                val finalErr = if (urls.isEmpty() && exitCode != 0 && err.isBlank()) {
+                    "exit code $exitCode"
+                } else {
+                    err
+                }
+                return urls.toList() to finalErr
             }
 
             val desktopUa =
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-            fun tryInnerTubeBrowsePlaylist(playlistId: String): Pair<List<String>, String?> {
+            fun tryInnerTubeBrowsePlaylist(
+                playlistId: String,
+                asShorts: Boolean = false
+            ): Pair<List<String>, String?> {
                 val browseId = if (playlistId.startsWith("VL", ignoreCase = true)) {
                     playlistId
                 } else {
@@ -3347,7 +3360,9 @@ class YtDlpVideoExtractor(
                         val root = JSONObject(respText)
                         val ids = extractPlaylistIdsFromJsonObject(root, playlistId)
                         if (ids.isNotEmpty()) {
-                            ids.map { "https://www.youtube.com/watch?v=$it" } to null
+                            ids.map {
+                                BulkImportHelpers.canonicalYouTubeVideoUrl(it, shorts = asShorts, isMusic = isMusic && !asShorts)
+                            } to null
                         } else {
                             emptyList<String>() to "0 entries found"
                         }
@@ -3357,36 +3372,72 @@ class YtDlpVideoExtractor(
                 }
             }
 
+            fun fetchOkHttpHtml(pageUrl: String): Pair<String?, String?> = runCatching {
+                val req = Request.Builder()
+                    .url(pageUrl)
+                    .header("User-Agent", desktopUa)
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Cookie", "CONSENT=YES+cb")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@use null to "HTTP ${resp.code}"
+                    }
+                    resp.body?.string().orEmpty().takeIf { it.isNotBlank() } to null
+                }
+            }.getOrElse { err ->
+                null to (err.message ?: err.javaClass.simpleName)
+            }
+
             fun tryOkHttpPlaylistHtmlFallback(playlistId: String): Pair<List<String>, String?> {
                 val htmlUrl = "https://www.youtube.com/playlist?list=$playlistId"
+                val (html, err) = fetchOkHttpHtml(htmlUrl)
+                if (html.isNullOrBlank()) return emptyList<String>() to (err ?: "empty response")
+                val regexIds = UrlUtils.extractYouTubePlaylistVideoIdsFromHtml(html)
+                if (regexIds.isNotEmpty()) {
+                    return regexIds.map { "https://www.youtube.com/watch?v=$it" } to null
+                }
+                // Secondary HTML parse: walk ytInitialData JSON tree for watchEndpoint/renderers
+                val jsonStr = UrlUtils.extractYtInitialDataJson(html)
+                if (!jsonStr.isNullOrBlank()) {
+                    val jsonIds = runCatching {
+                        extractPlaylistIdsFromJsonObject(JSONObject(jsonStr), playlistId)
+                    }.getOrDefault(emptyList())
+                    if (jsonIds.isNotEmpty()) {
+                        return jsonIds.map { "https://www.youtube.com/watch?v=$it" } to null
+                    }
+                }
+                return emptyList<String>() to "0 entries found"
+            }
+
+            fun tryYouTubeChannelAtomFeed(
+                channelId: String,
+                limit: Int,
+                asShorts: Boolean
+            ): Pair<List<String>, String?> {
+                val feedUrl = "https://www.youtube.com/feeds/videos.xml?channel_id=$channelId"
                 return runCatching {
                     val req = Request.Builder()
-                        .url(htmlUrl)
+                        .url(feedUrl)
                         .header("User-Agent", desktopUa)
                         .header("Accept-Language", "en-US,en;q=0.9")
-                        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                        .header("Accept", "application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.8")
                         .header("Cookie", "CONSENT=YES+cb")
                         .build()
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             return@use emptyList<String>() to "HTTP ${resp.code}"
                         }
-                        val html = resp.body?.string().orEmpty()
-                        val regexIds = UrlUtils.extractYouTubePlaylistVideoIdsFromHtml(html)
-                        if (regexIds.isNotEmpty()) {
-                            return@use regexIds.map { "https://www.youtube.com/watch?v=$it" } to null
+                        val xml = resp.body?.string().orEmpty()
+                        val ids = BulkImportHelpers.parseYouTubeFeedVideoIds(xml, limit)
+                        if (ids.isNotEmpty()) {
+                            ids.map {
+                                BulkImportHelpers.canonicalYouTubeVideoUrl(it, shorts = asShorts, isMusic = isMusic && !asShorts)
+                            } to null
+                        } else {
+                            emptyList<String>() to "0 entries found"
                         }
-                        // Secondary HTML parse: walk ytInitialData JSON tree for watchEndpoint/renderers
-                        val jsonStr = UrlUtils.extractYtInitialDataJson(html)
-                        if (!jsonStr.isNullOrBlank()) {
-                            val jsonIds = runCatching {
-                                extractPlaylistIdsFromJsonObject(JSONObject(jsonStr), playlistId)
-                            }.getOrDefault(emptyList())
-                            if (jsonIds.isNotEmpty()) {
-                                return@use jsonIds.map { "https://www.youtube.com/watch?v=$it" } to null
-                            }
-                        }
-                        emptyList<String>() to "0 entries found"
                     }
                 }.getOrElse { err ->
                     emptyList<String>() to (err.message ?: err.javaClass.simpleName)
@@ -3443,7 +3494,89 @@ class YtDlpVideoExtractor(
                     stageSummaries.add("HTML: $htmlDetail")
                 }
 
-                val summary = "Playlist unavailable — ${stageSummaries.joinToString(" | ")}".take(180)
+                // 5. Multi-layer YouTube channel fallback (/@handle, /channel/UC..., /c/..., /user/...)
+                if (isChannelUrl) {
+                    val limit = playlistEnd ?: BulkImportHelpers.MAX_ITEM_COUNT
+                    var fetchedHtml: String? = null
+                    var channelId = BulkImportHelpers.extractYouTubeChannelIdFromUrl(targetUrl)
+
+                    // Step A: Fetch channel HTML via OkHttp if UC... ID isn't already in URL
+                    if (channelId == null) {
+                        val (html, htmlErr) = fetchOkHttpHtml(targetUrl)
+                        fetchedHtml = html
+                        if (!html.isNullOrBlank()) {
+                            channelId = BulkImportHelpers.extractYouTubeChannelIdFromHtml(html)
+                        } else {
+                            val detail = htmlErr ?: "empty response"
+                            logLines.add("[Channel HTML] $detail")
+                            stageSummaries.add("Channel HTML: $detail")
+                        }
+                    }
+
+                    // Step B & C: Convert UC... to UUSH (for /shorts) / UU playlist IDs and query InnerTube
+                    if (channelId != null) {
+                        val derivedIds = BulkImportHelpers.deriveYouTubeChannelPlaylistIds(
+                            channelId = channelId,
+                            shortsOnly = isShortsChannel
+                        )
+                        for (pid in derivedIds) {
+                            if (UrlUtils.isRadioOrMixPlaylistId(pid)) continue
+                            val (itUrls, itErr) = tryInnerTubeBrowsePlaylist(pid, asShorts = isShortsChannel)
+                            if (itUrls.isNotEmpty()) {
+                                return@runCatching itUrls.take(limit)
+                            }
+                            val detail = itErr ?: "0 entries found"
+                            logLines.add("[Channel InnerTube $pid] $detail")
+                            stageSummaries.add("InnerTube $pid: $detail")
+                        }
+                    }
+
+                    // Step D1: Extract videoIds directly from already-fetched channel HTML (ytInitialData)
+                    if (!fetchedHtml.isNullOrBlank()) {
+                        val htmlVideoIds = BulkImportHelpers.extractYouTubeVideoIdsFromHtml(fetchedHtml, limit)
+                        if (htmlVideoIds.isNotEmpty()) {
+                            return@runCatching htmlVideoIds.map {
+                                BulkImportHelpers.canonicalYouTubeVideoUrl(it, shorts = isShortsChannel, isMusic = isMusic && !isShortsChannel)
+                            }
+                        }
+                        logLines.add("[Channel ytInitialData] 0 videoIds found")
+                        stageSummaries.add("HTML: 0 entries")
+                    }
+
+                    // Step D2: Atom XML channel feed fallback (https://www.youtube.com/feeds/videos.xml?channel_id=UC...)
+                    if (channelId != null) {
+                        val (feedUrls, feedErr) = tryYouTubeChannelAtomFeed(
+                            channelId = channelId,
+                            limit = limit,
+                            asShorts = isShortsChannel
+                        )
+                        if (feedUrls.isNotEmpty()) {
+                            return@runCatching feedUrls.take(limit)
+                        }
+                        val detail = feedErr ?: "0 entries found"
+                        logLines.add("[Channel Feed] $detail")
+                        stageSummaries.add("Feed: $detail")
+                    }
+
+                    // Step D3: If /channel/UC... URL skipped Step A HTML fetch and InnerTube/Feed returned empty, fetch HTML now
+                    if (fetchedHtml == null) {
+                        val (html, htmlErr) = fetchOkHttpHtml(targetUrl)
+                        if (!html.isNullOrBlank()) {
+                            val htmlVideoIds = BulkImportHelpers.extractYouTubeVideoIdsFromHtml(html, limit)
+                            if (htmlVideoIds.isNotEmpty()) {
+                                return@runCatching htmlVideoIds.map {
+                                    BulkImportHelpers.canonicalYouTubeVideoUrl(it, shorts = isShortsChannel, isMusic = isMusic && !isShortsChannel)
+                                }
+                            }
+                            logLines.add("[Channel ytInitialData] 0 videoIds found")
+                        } else {
+                            logLines.add("[Channel HTML] ${htmlErr ?: "empty response"}")
+                        }
+                    }
+                }
+
+                val prefix = if (isChannelUrl) "Channel unavailable" else "Playlist unavailable"
+                val summary = "$prefix — ${stageSummaries.joinToString(" | ")}".take(180)
                 throw ExtractorException(summary, logLines.joinToString("\n").take(2000))
             } finally {
                 runCatching { tempCookieCopy?.delete() }

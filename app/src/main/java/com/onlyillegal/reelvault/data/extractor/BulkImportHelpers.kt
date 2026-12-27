@@ -169,10 +169,15 @@ object BulkImportHelpers {
     }
 
     /**
-     * Validates and normalizes a YouTube handle (`@name`), channel URL, or playlist URL.
+     * Validates and normalizes a YouTube handle (`@name`, `/@name`), channel URL (`/channel/UC...`,
+     * `/c/...`, `/user/...`), or playlist URL.
+     * When [preferShorts] is non-null, channel inputs are normalized to `/shorts` (true) or
+     * `/videos` (false), overriding any existing trailing tab segment.
+     * When [preferShorts] is null, explicit `/shorts` or `/videos` tabs are preserved and untabbed
+     * channels default to `/videos` (legacy behavior).
      * Explicitly rejects Instagram URLs and infinite `RD*` Mix/Radio playlists.
      */
-    fun normalizeYouTubeSourceUrl(raw: String): Result<String> {
+    fun normalizeYouTubeSourceUrl(raw: String, preferShorts: Boolean? = null): Result<String> {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("Enter a YouTube @handle, channel URL, or playlist URL"))
@@ -202,17 +207,45 @@ object BulkImportHelpers {
                 path.startsWith("/channel/") ||
                 path.startsWith("/c/") ||
                 path.startsWith("/user/")
-            return if (isChannelLike && !YOUTUBE_TAB_PATH_REGEX.containsMatchIn(path)) {
+            return if (isChannelLike) {
                 val baseHost = if (host.contains("music.youtube.com")) "https://music.youtube.com" else "https://www.youtube.com"
-                Result.success("$baseHost$path/videos")
+                val hasTab = YOUTUBE_TAB_PATH_REGEX.containsMatchIn(path)
+                when {
+                    preferShorts != null -> {
+                        val basePath = YOUTUBE_TAB_PATH_REGEX.replace(path, "")
+                        val suffix = if (preferShorts) "/shorts" else "/videos"
+                        Result.success("$baseHost$basePath$suffix")
+                    }
+                    !hasTab -> Result.success("$baseHost$path/videos")
+                    else -> Result.success(trimmed)
+                }
             } else {
                 Result.success(trimmed)
             }
         }
 
+        // Support relative channel paths: /@handle, /channel/UC..., /c/..., /user/...
+        if (trimmed.startsWith("/")) {
+            val cleanPath = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+            val isChannelPath = YOUTUBE_CHANNEL_PATH_REGEX.containsMatchIn(cleanPath)
+            if (isChannelPath && !cleanPath.contains(' ')) {
+                val hasTab = YOUTUBE_TAB_PATH_REGEX.containsMatchIn(cleanPath)
+                return when {
+                    preferShorts != null -> {
+                        val basePath = YOUTUBE_TAB_PATH_REGEX.replace(cleanPath, "")
+                        val suffix = if (preferShorts) "/shorts" else "/videos"
+                        Result.success("https://www.youtube.com$basePath$suffix")
+                    }
+                    !hasTab -> Result.success("https://www.youtube.com$cleanPath/videos")
+                    else -> Result.success("https://www.youtube.com$cleanPath")
+                }
+            }
+        }
+
         val handleCandidate = if (trimmed.startsWith("@")) trimmed else "@$trimmed"
         if (!trimmed.contains('/') && !trimmed.contains(' ') && YOUTUBE_HANDLE_REGEX.matches(handleCandidate)) {
-            return Result.success("https://www.youtube.com/$handleCandidate/videos")
+            val suffix = if (preferShorts == true) "/shorts" else "/videos"
+            return Result.success("https://www.youtube.com/$handleCandidate$suffix")
         }
 
         return Result.failure(IllegalArgumentException("Enter a valid YouTube @handle, channel URL, or playlist URL"))
@@ -226,6 +259,66 @@ object BulkImportHelpers {
     private val YOUTUBE_CHANNEL_ID_META_REV_REGEX = Regex("""content\s*=\s*["'](UC[\w-]+)["'][^>]*itemprop\s*=\s*["']channelId["']""", RegexOption.IGNORE_CASE)
     private val YOUTUBE_VIDEO_ID_JSON_REGEX = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
     private val YOUTUBE_FEED_VIDEO_ID_REGEX = Regex("""<yt:videoId>\s*([A-Za-z0-9_-]{11})\s*</yt:videoId>""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Returns true when raw editor input refers to a YouTube channel (`@handle`, `/@handle`,
+     * `/channel/UC...`, `/c/...`, `/user/...`) and NOT a playlist or single video URL.
+     */
+    fun isYouTubeChannelInput(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        if (UrlUtils.isInstagramUrl(trimmed)) return false
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return isYouTubeChannelUrl(trimmed)
+        }
+        if (trimmed.startsWith("/")) {
+            val cleanPath = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+            if (cleanPath.startsWith("/playlist", ignoreCase = true)) return false
+            return !cleanPath.contains(' ') && YOUTUBE_CHANNEL_PATH_REGEX.containsMatchIn(cleanPath)
+        }
+        val handleCandidate = if (trimmed.startsWith("@")) trimmed else "@$trimmed"
+        return !trimmed.contains('/') && !trimmed.contains(' ') && YOUTUBE_HANDLE_REGEX.matches(handleCandidate)
+    }
+
+    /**
+     * Detects an explicit trailing `/shorts` (true) or `/videos` (false) tab from a pasted or
+     * stored YouTube channel URL/path. Returns null when no explicit tab is present.
+     */
+    fun youTubeSourceTabFromUrl(raw: String): Boolean? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val path = if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            val host = uri.host?.lowercase().orEmpty()
+            if (!host.contains("youtube.com")) return null
+            uri.path.orEmpty()
+        } else {
+            trimmed.substringBefore('?').substringBefore('#')
+        }.trimEnd('/')
+        return when {
+            path.endsWith("/shorts", ignoreCase = true) -> true
+            path.endsWith("/videos", ignoreCase = true) -> false
+            else -> null
+        }
+    }
+
+    /**
+     * Badge chip label for saved YouTube bulk-import source cards.
+     */
+    fun youTubeSourceChipLabel(url: String): String {
+        val trimmed = url.trim()
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+        val path = uri?.path.orEmpty().lowercase()
+        return when {
+            UrlUtils.isYouTubePlaylistUrl(trimmed) || path.startsWith("/playlist") -> "Playlist"
+            isYouTubeShortsChannelUrl(trimmed) -> "Shorts"
+            else -> "Videos"
+        }
+    }
 
     fun isYouTubeChannelUrl(url: String): Boolean {
         val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
@@ -258,7 +351,7 @@ object BulkImportHelpers {
     /**
      * Converts a `UC...` channel ID into deterministic upload playlist IDs:
      * - `/shorts` sources: `UUSH<suffix>` first (Shorts-only), then `UU<suffix>` (all uploads)
-     * - other channel sources: `UU<suffix>` (all uploads)
+     * - `/videos` / other channel sources: `UULF<suffix>` first (long-form only), then `UU<suffix>` (all uploads)
      */
     fun deriveYouTubeChannelPlaylistIds(channelId: String, shortsOnly: Boolean): List<String> {
         val trimmed = channelId.trim()
@@ -267,7 +360,7 @@ object BulkImportHelpers {
         val candidates = if (shortsOnly) {
             listOf("UUSH$suffix", "UU$suffix")
         } else {
-            listOf("UU$suffix")
+            listOf("UULF$suffix", "UU$suffix")
         }
         return candidates.filterNot { UrlUtils.isRadioOrMixPlaylistId(it) }
     }

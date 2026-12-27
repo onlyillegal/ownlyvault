@@ -6,7 +6,10 @@ import com.onlyillegal.reelvault.data.db.MediaType
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,16 +24,48 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class YtDlpVideoExtractor(
     private val context: Context
 ) : VideoExtractor {
 
     private val initMutex = Mutex()
+    private val activeProcessIds = ConcurrentHashMap<String, MutableSet<String>>()
 
     @Volatile
     private var initialized = false
+
+    override fun processIdFor(taskId: String): String = "rv_dl_$taskId"
+
+    private fun registerProcessId(taskId: String, processId: String) {
+        activeProcessIds.computeIfAbsent(taskId) { ConcurrentHashMap.newKeySet() }.add(processId)
+    }
+
+    private fun unregisterProcessId(taskId: String, processId: String) {
+        val set = activeProcessIds[taskId] ?: return
+        set.remove(processId)
+        if (set.isEmpty()) activeProcessIds.remove(taskId, set)
+    }
+
+    private fun tryResolveTitleFromJobDir(
+        jobDir: File,
+        emitted: AtomicBoolean,
+        onTitleResolved: (String) -> Unit
+    ) {
+        if (emitted.get()) return
+        val infoFile = runCatching {
+            jobDir.listFiles()?.firstOrNull { f ->
+                f.isFile && f.name.endsWith(".info.json", ignoreCase = true) && f.length() > 10L
+            }
+        }.getOrNull() ?: return
+        val title = readTitleFromInfoJson(infoFile).take(120)
+        if (title.isNotBlank() && emitted.compareAndSet(false, true)) {
+            runCatching { onTitleResolved(title) }
+        }
+    }
 
     private val videoExts = setOf("mp4", "mkv", "webm", "mov", "m4v")
     private val audioExts = setOf("m4a", "mp3", "aac", "ogg", "opus", "flac", "wav", "weba")
@@ -77,10 +112,12 @@ class YtDlpVideoExtractor(
         userAgent: String?,
         cookieHeaderOverride: String?,
         audioOnly: Boolean,
-        onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit
+        onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit,
+        onTitleResolved: (title: String) -> Unit
     ): Result<ExtractedMedia> = withContext(Dispatchers.IO) {
         val logBuilder = StringBuilder()
         val platform = UrlUtils.inferPlatform(url)
+        val titleEmitted = AtomicBoolean(false)
         val jobDir = File(tempDir, taskId).apply {
             deleteRecursively()
             mkdirs()
@@ -122,7 +159,12 @@ class YtDlpVideoExtractor(
                         onProgress = onProgress,
                         logBuilder = logBuilder
                     )
-                    if (direct != null) return@runCatching direct
+                    if (direct != null) {
+                        if (direct.title.isNotBlank() && titleEmitted.compareAndSet(false, true)) {
+                            runCatching { onTitleResolved(direct.title) }
+                        }
+                        return@runCatching direct
+                    }
                 }
 
                 ensureInitialized()
@@ -138,6 +180,7 @@ class YtDlpVideoExtractor(
                     hasCookies = masterCookieSnapshot != null || !cleanCookieOverride.isNullOrBlank()
                 )
                 for ((idx, plan) in audioPlans.withIndex()) {
+                    currentCoroutineContext().ensureActive()
                     if (isIgOrYt && plan.useCookies && !anonAudioSawAuthError) {
                         logBuilder.appendLine(
                             "\n[Audio Attempt ${idx + 1}/${audioPlans.size}] skipped (cookies=true) — anonymous failure was not an auth/login/private/age-restricted error"
@@ -147,7 +190,7 @@ class YtDlpVideoExtractor(
                     val targetUrl = plan.urlOverride ?: url
                     jobDir.listFiles()?.forEach { it.deleteRecursively() }
                     logBuilder.appendLine(
-                        "\n[Audio Attempt ${idx + 1}/${audioPlans.size}] m4a=${plan.convertToM4a} cookies=${plan.useCookies} target=$targetUrl args=${plan.extraArgs}"
+                        "\n[Audio Attempt ${idx + 1}/${audioPlans.size}] remux=${plan.convertToM4a} cookies=${plan.useCookies} target=$targetUrl args=${plan.extraArgs}"
                     )
 
                     val tempCookieCopy = if (!plan.useCookies) {
@@ -175,10 +218,15 @@ class YtDlpVideoExtractor(
                             cookieHeader = if (plan.useCookies && tempCookieCopy == null) cleanCookieOverride else null,
                             convertToM4a = plan.convertToM4a,
                             onProgress = onProgress,
+                            onTitleResolved = onTitleResolved,
+                            titleEmitted = titleEmitted,
                             logBuilder = logBuilder
                         )
                         if (audioResult != null) return@runCatching audioResult
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (e: Throwable) {
+                        currentCoroutineContext().ensureActive()
                         lastAudioErr = e
                         val msg = e.message ?: e.javaClass.simpleName
                         logBuilder.appendLine("ERROR: $msg")
@@ -241,6 +289,7 @@ class YtDlpVideoExtractor(
             var anonSawAuthError = false
 
             for ((idx, plan) in attempts.withIndex()) {
+                currentCoroutineContext().ensureActive()
                 if (isIgOrYt && plan.useCookies && !anonSawAuthError) {
                     logBuilder.appendLine(
                         "\n[Attempt ${idx + 1}/${attempts.size}] skipped (cookies=true) — anonymous failure was not an auth/login/private/age-restricted error"
@@ -280,12 +329,17 @@ class YtDlpVideoExtractor(
                         userAgent = userAgent,
                         cookieHeader = if (plan.useCookies && tempCookieCopy == null) cleanCookieOverride else null,
                         onProgress = onProgress,
+                        onTitleResolved = onTitleResolved,
+                        titleEmitted = titleEmitted,
                         logBuilder = logBuilder
                     )
                     if (result != null) {
                         return@runCatching result
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (t: Throwable) {
+                    currentCoroutineContext().ensureActive()
                     lastError = t
                     val msg = t.message.orEmpty()
                     logBuilder.appendLine("ERROR: $msg")
@@ -369,7 +423,11 @@ class YtDlpVideoExtractor(
             }
             throw ExtractorException(summary, logBuilder.toString().trim())
         }.onFailure { err ->
-            jobDir.deleteRecursively()
+            if (err is CancellationException) {
+                runCatching { jobDir.deleteRecursively() }
+                throw err
+            }
+            runCatching { jobDir.deleteRecursively() }
             if (err !is ExtractorException) {
                 logBuilder.appendLine("UNCAUGHT: ${err.message}")
             }
@@ -393,15 +451,8 @@ class YtDlpVideoExtractor(
     private fun buildYtDlpAudioAttempts(url: String, hasCookies: Boolean): List<YtDlpAudioAttemptPlan> {
         return when {
             UrlUtils.isYouTubeUrl(url) -> buildList {
-                // Always try anonymous FIRST to avoid triggering bot-checks with cookies
-                add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = false))
-                add(
-                    YtDlpAudioAttemptPlan(
-                        convertToM4a = true,
-                        useCookies = false,
-                        extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded")
-                    )
-                )
+                // Always try fast native audio (bestaudio[ext=m4a]/bestaudio) anonymously FIRST
+                add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = false))
                 add(
                     YtDlpAudioAttemptPlan(
                         convertToM4a = false,
@@ -409,12 +460,20 @@ class YtDlpVideoExtractor(
                         extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded")
                     )
                 )
+                // Stream-copy remux fallback only if native audio download did not produce a playable audio file
+                add(
+                    YtDlpAudioAttemptPlan(
+                        convertToM4a = true,
+                        useCookies = false,
+                        extraArgs = listOf("--extractor-args" to "youtube:player_client=android_vr,android,ios,web_embedded")
+                    )
+                )
                 // Only reached when anonymous fails specifically with auth/login/private/age-restricted error
                 if (hasCookies) {
-                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = true))
+                    add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = true))
                     add(
                         YtDlpAudioAttemptPlan(
-                            convertToM4a = true,
+                            convertToM4a = false,
                             useCookies = true,
                             extraArgs = listOf("--extractor-args" to "youtube:player_client=android,ios,mweb")
                         )
@@ -423,21 +482,21 @@ class YtDlpVideoExtractor(
             }
             UrlUtils.isInstagramUrl(url) -> buildList {
                 val altUrl = alternateInstagramUrl(url)
-                // Always try anonymous FIRST (and retry /p/ <-> /reel/) so burner accounts are never flagged
-                add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = false))
-                if (altUrl != null) {
-                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = false, urlOverride = altUrl))
-                }
+                // Always try anonymous native audio FIRST (and retry /p/ <-> /reel/) so burner accounts are never flagged
                 add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = false))
+                if (altUrl != null) {
+                    add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = false, urlOverride = altUrl))
+                }
+                add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = false))
                 // Only reached on auth/login/private/401/403 error
                 if (hasCookies) {
-                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = true))
                     add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = true))
+                    add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = true))
                 }
             }
             else -> buildList {
-                add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = hasCookies))
                 add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = hasCookies))
+                add(YtDlpAudioAttemptPlan(convertToM4a = true, useCookies = hasCookies))
                 if (hasCookies) {
                     add(YtDlpAudioAttemptPlan(convertToM4a = false, useCookies = false))
                 }
@@ -591,6 +650,8 @@ class YtDlpVideoExtractor(
         userAgent: String? = null,
         cookieHeader: String? = null,
         onProgress: (Float, Long, String) -> Unit,
+        onTitleResolved: (String) -> Unit,
+        titleEmitted: AtomicBoolean,
         logBuilder: StringBuilder
     ): ExtractedMedia? {
         val isInstagram = UrlUtils.isInstagramUrl(url)
@@ -599,7 +660,9 @@ class YtDlpVideoExtractor(
             addOption("-f", "bestvideo+bestaudio/best")
             addOption("--merge-output-format", "mp4")
             if (useFaststart) {
-                addOption("--postprocessor-args", "Merger+ffmpeg_o:-movflags +faststart")
+                addOption("--postprocessor-args", "Merger+ffmpeg_o:-c copy -movflags +faststart")
+            } else {
+                addOption("--postprocessor-args", "Merger+ffmpeg_o:-c copy")
             }
             // Allow Instagram carousels to download all slides; skip playlists on YouTube etc.
             if (!isInstagram) {
@@ -635,10 +698,24 @@ class YtDlpVideoExtractor(
             }
         }
 
-        val response = YoutubeDL.getInstance().execute(request, taskId) { progress, etaInSeconds, line ->
-            val clamped = (progress / 100f).coerceIn(0f, 1f)
-            onProgress(clamped, etaInSeconds.coerceAtLeast(0L), line)
+        val processId = processIdFor(taskId)
+        var lastTitleProbeMs = 0L
+        registerProcessId(taskId, processId)
+        val response = try {
+            YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                val clamped = (progress / 100f).coerceIn(0f, 1f)
+                val now = System.currentTimeMillis()
+                if (!titleEmitted.get() && now - lastTitleProbeMs > 400L) {
+                    lastTitleProbeMs = now
+                    tryResolveTitleFromJobDir(jobDir, titleEmitted, onTitleResolved)
+                }
+                onProgress(clamped, etaInSeconds.coerceAtLeast(0L), line)
+            }
+        } finally {
+            unregisterProcessId(taskId, processId)
         }
+
+        tryResolveTitleFromJobDir(jobDir, titleEmitted, onTitleResolved)
 
         if (response.err.isNotBlank()) {
             logBuilder.appendLine("STDERR: ${response.err.take(2500)}")
@@ -651,11 +728,14 @@ class YtDlpVideoExtractor(
         val allFiles = jobDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
         val videoFiles = allFiles.filter { it.extension.lowercase() in videoExts && it.length() > 1024L }
         val infoTitle = readTitleFromInfoJson(allFiles.firstOrNull { it.extension.equals("json", true) })
+        if (infoTitle.isNotBlank() && titleEmitted.compareAndSet(false, true)) {
+            runCatching { onTitleResolved(infoTitle.take(120)) }
+        }
 
         if (videoFiles.isNotEmpty()) {
             val primaryVideo = videoFiles.maxByOrNull { it.length() }!!
             val thumbFile = allFiles.firstOrNull { it.extension.lowercase() in imageExts && it.length() > 1024L }
-            val durationMs = readDurationMs(primaryVideo)
+            val durationMs = runCatching { readDurationMs(primaryVideo) }.getOrDefault(0L)
             return ExtractedMedia(
                 mediaType = MediaType.VIDEO,
                 mediaFiles = listOf(primaryVideo),
@@ -2365,7 +2445,13 @@ class YtDlpVideoExtractor(
                     addOption("--cookies", tempCookieCopy.absolutePath)
                 }
             }
-            val response = YoutubeDL.getInstance().execute(request, "${taskId}_igmeta_${modeTag}_${url.hashCode()}")
+            val igMetaProcessId = "${processIdFor(taskId)}_igmeta_${modeTag}_${url.hashCode()}"
+            registerProcessId(taskId, igMetaProcessId)
+            val response = try {
+                YoutubeDL.getInstance().execute(request, igMetaProcessId)
+            } finally {
+                unregisterProcessId(taskId, igMetaProcessId)
+            }
             val entries = mutableListOf<JSONObject>()
             response.out.lineSequence().forEach { rawLine ->
                 val line = rawLine.trim()
@@ -2722,13 +2808,18 @@ class YtDlpVideoExtractor(
         cookieHeader: String?,
         convertToM4a: Boolean,
         onProgress: (Float, Long, String) -> Unit,
+        onTitleResolved: (String) -> Unit,
+        titleEmitted: AtomicBoolean,
         logBuilder: StringBuilder
     ): ExtractedMedia? {
         val request = YoutubeDLRequest(url).apply {
-            addOption("-f", "bestaudio/best")
+            // Prefer native m4a audio to avoid slow CPU-heavy FFmpeg transcoding on long podcasts/tracks
+            addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
             if (convertToM4a) {
+                // Stream-copy remux only (no slow re-encoding, no video-only -movflags +faststart)
                 addOption("-x")
-                addOption("--audio-format", "m4a")
+                addOption("--audio-format", "best")
+                addOption("--postprocessor-args", "ExtractAudio+ffmpeg_o:-c copy")
             }
             addOption("--no-playlist")
             addOption("--no-mtime")
@@ -2760,10 +2851,24 @@ class YtDlpVideoExtractor(
             }
         }
 
-        val response = YoutubeDL.getInstance().execute(request, taskId) { progress, etaInSeconds, line ->
-            val clamped = (progress / 100f).coerceIn(0f, 1f)
-            onProgress(clamped, etaInSeconds.coerceAtLeast(0L), line)
+        val processId = processIdFor(taskId)
+        var lastTitleProbeMs = 0L
+        registerProcessId(taskId, processId)
+        val response = try {
+            YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                val clamped = (progress / 100f).coerceIn(0f, 1f)
+                val now = System.currentTimeMillis()
+                if (!titleEmitted.get() && now - lastTitleProbeMs > 400L) {
+                    lastTitleProbeMs = now
+                    tryResolveTitleFromJobDir(jobDir, titleEmitted, onTitleResolved)
+                }
+                onProgress(clamped, etaInSeconds.coerceAtLeast(0L), line)
+            }
+        } finally {
+            unregisterProcessId(taskId, processId)
         }
+
+        tryResolveTitleFromJobDir(jobDir, titleEmitted, onTitleResolved)
 
         if (response.err.isNotBlank()) {
             logBuilder.appendLine("STDERR: ${response.err.take(2500)}")
@@ -2774,6 +2879,9 @@ class YtDlpVideoExtractor(
 
         val allFiles = jobDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
         val infoTitle = readTitleFromInfoJson(allFiles.firstOrNull { it.extension.equals("json", true) })
+        if (infoTitle.isNotBlank() && titleEmitted.compareAndSet(false, true)) {
+            runCatching { onTitleResolved(infoTitle.take(120)) }
+        }
         val thumbFile = allFiles.firstOrNull { it.extension.lowercase() in imageExts && it.length() > 1024L }
 
         val candidateAudioFiles = allFiles.filter {
@@ -2786,7 +2894,7 @@ class YtDlpVideoExtractor(
             }.maxByOrNull { it.length() }
             ?: return null
 
-        val durationMs = readDurationMs(primaryAudio)
+        val durationMs = runCatching { readDurationMs(primaryAudio) }.getOrDefault(0L)
         val fallbackTitle = primaryAudio.nameWithoutExtension
             .removePrefix("${taskId}_")
             .removePrefix("001")
@@ -3061,9 +3169,18 @@ class YtDlpVideoExtractor(
     }
 
     override fun cancel(taskId: String) {
+        val tracked = activeProcessIds.remove(taskId)?.toList().orEmpty()
+        val idsToKill = LinkedHashSet<String>().apply {
+            add(processIdFor(taskId))
+            add(taskId)
+            addAll(tracked)
+        }
         runCatching {
             if (initialized) {
-                YoutubeDL.getInstance().destroyProcessById(taskId)
+                val ytDl = YoutubeDL.getInstance()
+                for (pid in idsToKill) {
+                    runCatching { ytDl.destroyProcessById(pid) }
+                }
             }
         }
     }
@@ -3548,7 +3665,7 @@ class YtDlpVideoExtractor(
                         }
                     }
 
-                    // Step B & C: Convert UC... to UUSH (for /shorts) / UU playlist IDs and query InnerTube
+                    // Step B & C: Convert UC... to UUSH (for /shorts) or UULF -> UU (for /videos) playlist IDs and query InnerTube
                     if (channelId != null) {
                         val derivedIds = BulkImportHelpers.deriveYouTubeChannelPlaylistIds(
                             channelId = channelId,

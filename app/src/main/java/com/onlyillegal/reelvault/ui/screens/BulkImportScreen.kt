@@ -1305,6 +1305,18 @@ private fun SourceTileCard(
                             backgroundColor = VaultColors.PopSage,
                             contentColor = VaultColors.DarkInk
                         )
+                    } else {
+                        val chipLabel = BulkImportHelpers.youTubeSourceChipLabel(source.handleOrUrl)
+                        val chipBg = when (chipLabel) {
+                            "Shorts" -> VaultColors.PopCoral
+                            "Playlist" -> VaultColors.PopMarigold
+                            else -> VaultColors.PopSage
+                        }
+                        PopTagPill(
+                            text = chipLabel,
+                            backgroundColor = chipBg,
+                            contentColor = VaultColors.DarkInk
+                        )
                     }
                 }
             }
@@ -1638,9 +1650,20 @@ private fun SourceEditorDialog(
         mutableStateOf(RedditSort.fromString(existingSource?.redditSort))
     }
     var redditVideosOnly by remember { mutableStateOf(existingSource?.redditVideosOnly ?: true) }
+    var ytShortsSelected by remember(existingSource?.id) {
+        mutableStateOf(
+            if (existingSource != null && platform == BulkPlatform.YOUTUBE) {
+                BulkImportHelpers.youTubeSourceTabFromUrl(existingSource.handleOrUrl) ?: true
+            } else {
+                true
+            }
+        )
+    }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val selectedChipCount = countText.trim().toIntOrNull()
+    val showYouTubeTabPicker = platform == BulkPlatform.YOUTUBE &&
+        BulkImportHelpers.isYouTubeChannelInput(input)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1688,13 +1711,82 @@ private fun SourceEditorDialog(
                     )
                     BentoTextFieldBox(
                         value = input,
-                        onValueChange = {
-                            input = it
+                        onValueChange = { newText ->
+                            input = newText
                             errorText = null
+                            if (platform == BulkPlatform.YOUTUBE) {
+                                BulkImportHelpers.youTubeSourceTabFromUrl(newText)?.let { detectedShorts ->
+                                    ytShortsSelected = detectedShorts
+                                }
+                            }
                         },
                         placeholder = if (platform == BulkPlatform.REDDIT) "r/aww" else "@veritasium or playlist URL",
                         keyboardType = KeyboardType.Uri
                     )
+                }
+
+                // YouTube channel Shorts vs Long Videos picker (hidden for playlist URLs)
+                if (showYouTubeTabPicker) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Channel Content",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VaultColors.MutedInk
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .bounceClick(pressedScale = 0.95f) { ytShortsSelected = true }
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (ytShortsSelected) VaultColors.PopCoral else VaultColors.CharcoalDock)
+                                    .border(
+                                        1.dp,
+                                        if (ytShortsSelected) Color.Transparent else config.defaultBorderColor,
+                                        RoundedCornerShape(14.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Shorts",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.5.sp
+                                    ),
+                                    color = if (ytShortsSelected) VaultColors.DarkInk else VaultColors.MutedInk,
+                                    maxLines = 1
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .bounceClick(pressedScale = 0.95f) { ytShortsSelected = false }
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (!ytShortsSelected) VaultColors.PopSage else VaultColors.CharcoalDock)
+                                    .border(
+                                        1.dp,
+                                        if (!ytShortsSelected) Color.Transparent else config.defaultBorderColor,
+                                        RoundedCornerShape(14.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Long Videos",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.5.sp
+                                    ),
+                                    color = if (!ytShortsSelected) VaultColors.DarkInk else VaultColors.MutedInk,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Item count chips + custom numeric input
@@ -1897,9 +1989,13 @@ private fun SourceEditorDialog(
                                         )
                                     }
                                 } else {
-                                    BulkImportHelpers.normalizeYouTubeSourceUrl(input).fold(
+                                    val isChannel = BulkImportHelpers.isYouTubeChannelInput(input)
+                                    BulkImportHelpers.normalizeYouTubeSourceUrl(
+                                        raw = input,
+                                        preferShorts = if (isChannel) ytShortsSelected else null
+                                    ).fold(
                                         onSuccess = { normalizedUrl ->
-                                            val display = BulkImportHelpers.formatYouTubeDisplayName(input)
+                                            val display = BulkImportHelpers.formatYouTubeDisplayName(normalizedUrl)
                                             onSave(
                                                 normalizedUrl,
                                                 display,

@@ -23,8 +23,16 @@ import com.onlyillegal.reelvault.data.db.MediaType
 import com.onlyillegal.reelvault.data.db.ReelEntity
 import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.data.extractor.ExtractorException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class DownloadWorker(
     appContext: Context,
@@ -38,6 +46,7 @@ class DownloadWorker(
         val category = runCatching { VaultCategory.valueOf(categoryName) }.getOrDefault(VaultCategory.SFW)
         val exportToGalleryOnly = inputData.getBoolean(KEY_EXPORT_TO_GALLERY_ONLY, false)
         val isPrivate = !exportToGalleryOnly && category == VaultCategory.NSFW
+        val isAudioJob = !exportToGalleryOnly && category == VaultCategory.MUSIC
         val referer = inputData.getString(KEY_REFERER)?.takeIf { it.isNotBlank() }
         val userAgent = inputData.getString(KEY_USER_AGENT)?.takeIf { it.isNotBlank() }
         val cookieHeaderOverride = inputData.getString(KEY_COOKIE_HEADER)?.takeIf { it.isNotBlank() }
@@ -52,11 +61,21 @@ class DownloadWorker(
         ensureChannel()
         val progressNotifId = taskId.hashCode()
         val resultNotifId = progressNotifId xor 0x55AA
-        val activeTitle = when {
+        val defaultActiveTitle = when {
             exportToGalleryOnly -> "Saving to Gallery..."
             isPrivate -> "Downloading private item..."
-            category == VaultCategory.MUSIC -> "Downloading track..."
+            isAudioJob -> "Downloading track..."
             else -> "Downloading item..."
+        }
+        val resolvedTitleRef = AtomicReference("")
+        val isTerminal = AtomicBoolean(false)
+        val lastActivityAt = AtomicLong(System.currentTimeMillis())
+        val inPostProcess = AtomicBoolean(false)
+        val timedOutReason = AtomicReference<String?>(null)
+
+        fun currentNotifTitle(): String {
+            val resolved = resolvedTitleRef.get()
+            return if (!isPrivate && resolved.isNotBlank()) resolved else defaultActiveTitle
         }
 
         try {
@@ -64,7 +83,7 @@ class DownloadWorker(
                 setForeground(
                     createForegroundInfo(
                         notifId = progressNotifId,
-                        title = activeTitle,
+                        title = defaultActiveTitle,
                         contentText = "Preparing...",
                         progress = 0,
                         indeterminate = true,
@@ -73,7 +92,7 @@ class DownloadWorker(
                 )
             }
 
-            taskDao.updateProgress(
+            taskDao.updateProgressIfActive(
                 id = taskId,
                 status = DownloadStatus.EXTRACTING,
                 progress = 0f,
@@ -97,98 +116,384 @@ class DownloadWorker(
             }
 
             val result = try {
-                extractor.download(
-                    url = url,
-                    taskId = taskId,
-                    tempDir = storage.tempDir,
-                    cookiesFile = tempCookieFile,
-                    referer = referer,
-                    userAgent = userAgent,
-                    cookieHeaderOverride = cookieHeaderOverride,
-                    audioOnly = !exportToGalleryOnly && category == VaultCategory.MUSIC,
-                    onProgress = { progress, eta, statusLine ->
-                        val now = System.currentTimeMillis()
-                        val isMuxing = statusLine.contains("Merger", ignoreCase = true) ||
-                            statusLine.contains("Merging", ignoreCase = true) ||
-                            statusLine.contains("ffmpeg", ignoreCase = true) ||
-                            statusLine.contains("Muxing", ignoreCase = true) ||
-                            statusLine.contains("ExtractAudio", ignoreCase = true)
-                        val isExtracting = progress <= 0f && !isMuxing
-                        val pct = (progress * 100).toInt().coerceIn(0, 100)
-
-                        if (now - lastDbUpdate > 280L || progress >= 0.99f || isMuxing) {
-                            lastDbUpdate = now
-                            app.backgroundScopeLaunch {
-                                taskDao.updateProgress(
-                                    id = taskId,
-                                    status = if (progress > 0f) DownloadStatus.DOWNLOADING else DownloadStatus.EXTRACTING,
-                                    progress = progress,
-                                    etaSeconds = eta,
-                                    title = if (isPrivate) "Private item" else "",
-                                    errorMessage = null,
-                                    errorLog = null
-                                )
+                coroutineScope {
+                    val downloadJobRef = AtomicReference<Job?>(null)
+                    val outcomeRef = AtomicReference<kotlin.Result<com.onlyillegal.reelvault.data.extractor.ExtractedMedia>?>(null)
+                    val watchdogJob = launch {
+                        while (!isTerminal.get() && !isStopped) {
+                            delay(WATCHDOG_INTERVAL_MS)
+                            if (isTerminal.get() || isStopped) break
+                            val idleMs = System.currentTimeMillis() - lastActivityAt.get()
+                            val postProcessing = inPostProcess.get()
+                            val timeoutMs = if (postProcessing) POST_PROCESS_TIMEOUT_MS else IDLE_TIMEOUT_MS
+                            if (idleMs > timeoutMs) {
+                                val reason = if (postProcessing) {
+                                    "Processing timed out — tap to retry"
+                                } else {
+                                    "Download stalled — timed out"
+                                }
+                                timedOutReason.compareAndSet(null, reason)
+                                extractor.cancel(taskId)
+                                downloadJobRef.get()?.cancel(CancellationException(reason))
+                                break
                             }
-                        }
-
-                        if (now - lastNotifUpdate > 550L || isMuxing || pct == 100) {
-                            lastNotifUpdate = now
-                            val text = when {
-                                isMuxing -> if (isPrivate) "Processing..." else "Processing audio/video..."
-                                isExtracting -> "Preparing..."
-                                eta > 0L -> "$pct% • ${eta}s left"
-                                else -> "$pct%"
-                            }
-                            postNotificationSafe(
-                                notifId = progressNotifId,
-                                notification = buildProgressNotification(
-                                    notifId = progressNotifId,
-                                    title = activeTitle,
-                                    contentText = text,
-                                    progress = pct,
-                                    indeterminate = isMuxing || isExtracting,
-                                    category = category
-                                )
-                            )
                         }
                     }
-                )
+
+                    val deferredResult = try {
+                        val job = launch {
+                            val res = extractor.download(
+                                url = url,
+                                taskId = taskId,
+                                tempDir = storage.tempDir,
+                                cookiesFile = tempCookieFile,
+                                referer = referer,
+                                userAgent = userAgent,
+                                cookieHeaderOverride = cookieHeaderOverride,
+                                audioOnly = isAudioJob,
+                                onProgress = progressCb@{ progress, eta, statusLine ->
+                                    if (isTerminal.get() || isStopped) return@progressCb
+                                    val now = System.currentTimeMillis()
+                                    lastActivityAt.set(now)
+
+                                    val isMuxing = statusLine.contains("Merger", ignoreCase = true) ||
+                                        statusLine.contains("Merging", ignoreCase = true) ||
+                                        statusLine.contains("ffmpeg", ignoreCase = true) ||
+                                        statusLine.contains("Muxing", ignoreCase = true) ||
+                                        statusLine.contains("ExtractAudio", ignoreCase = true) ||
+                                        statusLine.contains("Fixup", ignoreCase = true) ||
+                                        statusLine.contains("VideoConvertor", ignoreCase = true)
+                                    val isPostStage = isMuxing || progress >= 0.995f
+                                    inPostProcess.set(isPostStage)
+                                    val isExtracting = progress <= 0f && !isMuxing
+                                    val pct = (progress * 100).toInt().coerceIn(0, 100)
+                                    val stageLabel = if (isPostStage) {
+                                        when {
+                                            isPrivate -> "Processing…"
+                                            isAudioJob -> "Processing audio…"
+                                            else -> "Processing video…"
+                                        }
+                                    } else {
+                                        null
+                                    }
+
+                                    if (now - lastDbUpdate > 280L || progress >= 0.99f || isMuxing) {
+                                        lastDbUpdate = now
+                                        app.backgroundScopeLaunch {
+                                            if (isTerminal.get()) return@backgroundScopeLaunch
+                                            taskDao.updateProgressIfActive(
+                                                id = taskId,
+                                                status = if (progress > 0f || isMuxing) DownloadStatus.DOWNLOADING else DownloadStatus.EXTRACTING,
+                                                progress = progress,
+                                                etaSeconds = if (isPostStage) 0L else eta,
+                                                title = if (isPrivate) "Private item" else resolvedTitleRef.get(),
+                                                errorMessage = stageLabel,
+                                                errorLog = null
+                                            )
+                                        }
+                                    }
+
+                                    if (now - lastNotifUpdate > 550L || isMuxing || pct == 100) {
+                                        lastNotifUpdate = now
+                                        val text = when {
+                                            stageLabel != null -> stageLabel
+                                            isExtracting -> "Preparing..."
+                                            eta > 0L -> "$pct% • ${eta}s left"
+                                            else -> "$pct%"
+                                        }
+                                        postNotificationSafe(
+                                            notifId = progressNotifId,
+                                            notification = buildProgressNotification(
+                                                notifId = progressNotifId,
+                                                title = currentNotifTitle(),
+                                                contentText = text,
+                                                progress = pct,
+                                                indeterminate = isPostStage || isExtracting,
+                                                category = category
+                                            )
+                                        )
+                                    }
+                                },
+                                onTitleResolved = titleCb@{ resolvedTitle ->
+                                    if (isPrivate || isTerminal.get() || isStopped) return@titleCb
+                                    val clean = resolvedTitle.trim().take(120)
+                                    if (clean.isNotBlank() && resolvedTitleRef.compareAndSet("", clean)) {
+                                        lastActivityAt.set(System.currentTimeMillis())
+                                        app.backgroundScopeLaunch {
+                                            if (!isTerminal.get()) {
+                                                taskDao.updateTitleIfActive(taskId, clean)
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                            outcomeRef.set(res)
+                        }
+                        downloadJobRef.set(job)
+                        job.join()
+                        val timeoutErr = timedOutReason.get()
+                        val outcome = outcomeRef.get()
+                        when {
+                            timeoutErr != null -> kotlin.Result.failure(
+                                ExtractorException(timeoutErr, "Watchdog cancelled task $taskId: $timeoutErr")
+                            )
+                            outcome != null -> outcome
+                            isStopped -> throw CancellationException("WorkManager stopped download $taskId")
+                            else -> kotlin.Result.failure(IllegalStateException("Download ended without result"))
+                        }
+                    } finally {
+                        watchdogJob.cancel()
+                    }
+                    deferredResult
+                }
             } finally {
                 runCatching { tempCookieFile?.delete() }
             }
 
-        return result.fold(
-            onSuccess = { extracted ->
-                if (exportToGalleryOnly) {
-                    val exportResult = storage.exportExtractedFilesToGallery(
-                        files = extracted.mediaFiles,
-                        mediaType = extracted.mediaType,
-                        title = extracted.title,
-                        id = taskId
-                    )
-                    // Always delete temporary app-private files after gallery export
-                    runCatching { File(storage.tempDir, taskId).deleteRecursively() }
-                    extracted.mediaFiles.forEach { f -> runCatching { f.delete() } }
-                    extracted.thumbFile?.let { f -> runCatching { f.delete() } }
+            if (isStopped && timedOutReason.get() == null) {
+                extractor.cancel(taskId)
+                runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+                return Result.failure()
+            }
 
-                    val exported = exportResult.getOrElse { err ->
-                        val shortErr = err.message?.take(160) ?: "Gallery export failed"
-                        taskDao.updateProgress(
+            return result.fold(
+                onSuccess = { extracted ->
+                    if (!isPrivate && extracted.title.isNotBlank()) {
+                        resolvedTitleRef.set(extracted.title.take(120))
+                    }
+                    // Signal real saving stage instead of raw 100%
+                    taskDao.updateProgressIfActive(
+                        id = taskId,
+                        status = DownloadStatus.DOWNLOADING,
+                        progress = 1f,
+                        etaSeconds = 0L,
+                        title = if (isPrivate) "Private item" else extracted.title.take(120),
+                        errorMessage = "Saving…",
+                        errorLog = null
+                    )
+
+                    if (exportToGalleryOnly) {
+                        val exportResult = try {
+                            storage.exportExtractedFilesToGallery(
+                                files = extracted.mediaFiles,
+                                mediaType = extracted.mediaType,
+                                title = extracted.title,
+                                id = taskId
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (err: Throwable) {
+                            kotlin.Result.failure(err)
+                        }
+                        // Always delete temporary app-private files after gallery export
+                        runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+                        extracted.mediaFiles.forEach { f -> runCatching { f.delete() } }
+                        extracted.thumbFile?.let { f -> runCatching { f.delete() } }
+
+                        val exported = exportResult.getOrElse { err ->
+                            isTerminal.set(true)
+                            val shortErr = err.message?.take(160) ?: "Gallery export failed"
+                            taskDao.markFailed(
+                                id = taskId,
+                                title = "${extracted.platform} → Gallery",
+                                errorMessage = shortErr,
+                                errorLog = err.stackTraceToString().take(4000)
+                            )
+                            cancelNotificationSafe(progressNotifId)
+                            postNotificationSafe(
+                                notifId = resultNotifId,
+                                notification = buildFinalNotification(
+                                    notifId = resultNotifId,
+                                    title = "Gallery save failed",
+                                    contentText = shortErr,
+                                    isError = true,
+                                    category = category
+                                )
+                            )
+                            return@fold Result.failure()
+                        }
+
+                        isTerminal.set(true)
+                        taskDao.markCompleted(
                             id = taskId,
-                            status = DownloadStatus.FAILED,
-                            progress = 0f,
-                            etaSeconds = 0L,
-                            title = "${extracted.platform} → Gallery",
-                            errorMessage = shortErr,
-                            errorLog = err.stackTraceToString().take(4000)
+                            title = "${extracted.title.ifBlank { extracted.platform }} → Gallery"
+                        )
+
+                        val firstExport = exported.firstOrNull()
+                        val galleryDoneText = when {
+                            exported.size > 1 -> "Saved ${exported.size} items to Gallery"
+                            extracted.mediaType == MediaType.AUDIO -> extracted.title.take(64).ifBlank { "Saved to Music/ReelVault" }
+                            extracted.mediaType == MediaType.PHOTO -> extracted.title.take(64).ifBlank { "Saved to Pictures/ReelVault" }
+                            else -> extracted.title.take(64).ifBlank { "Saved to Movies/ReelVault" }
+                        }
+                        val openIntent = buildOpenGalleryPendingIntent(
+                            notifId = resultNotifId,
+                            savedUri = firstExport?.first,
+                            mimeType = firstExport?.second
                         )
                         cancelNotificationSafe(progressNotifId)
                         postNotificationSafe(
                             notifId = resultNotifId,
                             notification = buildFinalNotification(
                                 notifId = resultNotifId,
-                                title = "Gallery save failed",
-                                contentText = shortErr,
+                                title = "Saved to Gallery",
+                                contentText = galleryDoneText,
+                                isError = false,
+                                category = category,
+                                contentIntentOverride = openIntent
+                            )
+                        )
+                        return@fold Result.success()
+                    }
+
+                    val savedPaths = mutableListOf<String>()
+                    var totalBytes = 0L
+
+                    try {
+                        if (extracted.mediaFiles.isEmpty()) {
+                            throw IllegalStateException("No downloaded media files found")
+                        }
+
+                        if (extracted.mediaType == MediaType.AUDIO || category == VaultCategory.MUSIC) {
+                            val srcAudio = extracted.mediaFiles.first()
+                            val ext = srcAudio.extension.lowercase().ifBlank { "m4a" }
+                            val targetAudio = storage.audioFileFor(category, taskId, ext)
+                            moveFile(srcAudio, targetAudio)
+                            savedPaths.add(targetAudio.absolutePath)
+                            totalBytes = targetAudio.length()
+
+                            val targetThumb = storage.thumbFileFor(category, taskId)
+                            if (extracted.thumbFile != null && extracted.thumbFile.exists()) {
+                                runCatching { moveFile(extracted.thumbFile, targetThumb) }
+                            }
+
+                            val finalDuration = if (extracted.durationMs > 0L) {
+                                extracted.durationMs
+                            } else {
+                                runCatching { storage.readDurationMs(targetAudio) }.getOrDefault(0L)
+                            }
+
+                            reelDao.insert(
+                                ReelEntity(
+                                    id = taskId,
+                                    category = category,
+                                    sourceUrl = url,
+                                    platform = extracted.platform,
+                                    title = extracted.title,
+                                    localVideoPath = targetAudio.absolutePath,
+                                    thumbPath = targetThumb.takeIf { it.exists() }?.absolutePath.orEmpty(),
+                                    durationMs = finalDuration,
+                                    fileSizeBytes = totalBytes,
+                                    createdAt = System.currentTimeMillis(),
+                                    mediaType = MediaType.AUDIO,
+                                    carouselPaths = ""
+                                )
+                            )
+                        } else if (extracted.mediaType == MediaType.VIDEO) {
+                            val srcVideo = extracted.mediaFiles.first()
+                            val ext = srcVideo.extension.lowercase().ifBlank { "mp4" }
+                            val targetVideo = storage.videoFileFor(category, taskId, ext)
+                            moveFile(srcVideo, targetVideo)
+                            savedPaths.add(targetVideo.absolutePath)
+                            totalBytes = targetVideo.length()
+
+                            val targetThumb = storage.thumbFileFor(category, taskId)
+                            if (extracted.thumbFile != null && extracted.thumbFile.exists()) {
+                                runCatching { moveFile(extracted.thumbFile, targetThumb) }
+                            } else {
+                                runCatching { storage.generateThumbnailIfNeeded(targetVideo, targetThumb) }
+                            }
+
+                            val finalDuration = if (extracted.durationMs > 0L) {
+                                extracted.durationMs
+                            } else {
+                                runCatching { storage.readDurationMs(targetVideo) }.getOrDefault(0L)
+                            }
+                            val (videoWidth, videoHeight) = runCatching {
+                                storage.readVideoDimensions(targetVideo)
+                            }.getOrDefault(0 to 0)
+
+                            reelDao.insert(
+                                ReelEntity(
+                                    id = taskId,
+                                    category = category,
+                                    sourceUrl = url,
+                                    platform = extracted.platform,
+                                    title = extracted.title,
+                                    localVideoPath = targetVideo.absolutePath,
+                                    thumbPath = targetThumb.takeIf { it.exists() }?.absolutePath.orEmpty(),
+                                    durationMs = finalDuration,
+                                    fileSizeBytes = totalBytes,
+                                    createdAt = System.currentTimeMillis(),
+                                    mediaType = MediaType.VIDEO,
+                                    carouselPaths = "",
+                                    width = videoWidth,
+                                    height = videoHeight
+                                )
+                            )
+                        } else {
+                            val videoExts = setOf("mp4", "mkv", "webm", "mov", "m4v")
+                            extracted.mediaFiles.forEachIndexed { idx, srcSlide ->
+                                val ext = srcSlide.extension.lowercase().ifBlank { "jpg" }
+                                val targetSlide = storage.photoFileFor(category, taskId, idx, ext)
+                                moveFile(srcSlide, targetSlide)
+                                savedPaths.add(targetSlide.absolutePath)
+                                totalBytes += targetSlide.length()
+                            }
+                            val primarySlide = savedPaths.first()
+                            val primaryFile = File(primarySlide)
+                            val thumbPath = if (primaryFile.extension.lowercase() in videoExts) {
+                                val generated = storage.thumbFileFor(category, taskId)
+                                runCatching { storage.generateThumbnailIfNeeded(primaryFile, generated) }
+                                generated.takeIf { it.exists() }?.absolutePath ?: primarySlide
+                            } else {
+                                primarySlide
+                            }
+                            reelDao.insert(
+                                ReelEntity(
+                                    id = taskId,
+                                    category = category,
+                                    sourceUrl = url,
+                                    platform = extracted.platform,
+                                    title = extracted.title,
+                                    localVideoPath = primarySlide,
+                                    thumbPath = thumbPath,
+                                    durationMs = 0L,
+                                    fileSizeBytes = totalBytes,
+                                    createdAt = System.currentTimeMillis(),
+                                    mediaType = MediaType.PHOTO,
+                                    carouselPaths = if (savedPaths.size > 1) savedPaths.joinToString("|") else ""
+                                )
+                            )
+                        }
+
+                        runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+
+                        isTerminal.set(true)
+                        taskDao.markCompleted(
+                            id = taskId,
+                            title = if (isPrivate) "Private item" else extracted.title
+                        )
+                    } catch (ce: CancellationException) {
+                        runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+                        throw ce
+                    } catch (saveError: Throwable) {
+                        runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+                        isTerminal.set(true)
+                        val shortErr = saveError.message?.take(160) ?: "Failed to save downloaded media"
+                        taskDao.markFailed(
+                            id = taskId,
+                            title = if (isPrivate) "Private item" else extracted.title.take(120),
+                            errorMessage = shortErr,
+                            errorLog = saveError.stackTraceToString().take(4000)
+                        )
+                        cancelNotificationSafe(progressNotifId)
+                        postNotificationSafe(
+                            notifId = resultNotifId,
+                            notification = buildFinalNotification(
+                                notifId = resultNotifId,
+                                title = if (isPrivate) "Private save failed" else "Save failed",
+                                contentText = if (isPrivate) "Tap app to retry or inspect log" else shortErr,
                                 isError = true,
                                 category = category
                             )
@@ -196,228 +501,93 @@ class DownloadWorker(
                         return@fold Result.failure()
                     }
 
-                    taskDao.updateProgress(
-                        id = taskId,
-                        status = DownloadStatus.COMPLETED,
-                        progress = 1f,
-                        etaSeconds = 0L,
-                        title = "${extracted.title.ifBlank { extracted.platform }} → Gallery",
-                        errorMessage = null,
-                        errorLog = null
-                    )
-
-                    val firstExport = exported.firstOrNull()
-                    val galleryDoneText = when {
-                        exported.size > 1 -> "Saved ${exported.size} items to Gallery"
-                        extracted.mediaType == MediaType.AUDIO -> extracted.title.take(64).ifBlank { "Saved to Music/ReelVault" }
-                        extracted.mediaType == MediaType.PHOTO -> extracted.title.take(64).ifBlank { "Saved to Pictures/ReelVault" }
-                        else -> extracted.title.take(64).ifBlank { "Saved to Movies/ReelVault" }
+                    val doneTitle = when {
+                        isPrivate -> "Private item saved"
+                        category == VaultCategory.MUSIC -> "Track saved"
+                        else -> "Download complete"
                     }
-                    val openIntent = buildOpenGalleryPendingIntent(
-                        notifId = resultNotifId,
-                        savedUri = firstExport?.first,
-                        mimeType = firstExport?.second
-                    )
+                    val doneText = when {
+                        isPrivate -> "Saved to locked vault"
+                        category == VaultCategory.MUSIC -> extracted.title.take(64).ifBlank { "Saved to Music" }
+                        extracted.mediaFiles.size > 1 -> "Saved ${extracted.mediaFiles.size} photos to vault"
+                        else -> extracted.title.take(64).ifBlank { "Saved to vault" }
+                    }
                     cancelNotificationSafe(progressNotifId)
                     postNotificationSafe(
                         notifId = resultNotifId,
                         notification = buildFinalNotification(
                             notifId = resultNotifId,
-                            title = "Saved to Gallery",
-                            contentText = galleryDoneText,
+                            title = doneTitle,
+                            contentText = doneText,
                             isError = false,
-                            category = category,
-                            contentIntentOverride = openIntent
+                            category = category
                         )
                     )
-                    return@fold Result.success()
-                }
-
-                val savedPaths = mutableListOf<String>()
-                var totalBytes = 0L
-
-                if (extracted.mediaType == MediaType.AUDIO || category == VaultCategory.MUSIC) {
-                    val srcAudio = extracted.mediaFiles.first()
-                    val ext = srcAudio.extension.lowercase().ifBlank { "m4a" }
-                    val targetAudio = storage.audioFileFor(category, taskId, ext)
-                    moveFile(srcAudio, targetAudio)
-                    savedPaths.add(targetAudio.absolutePath)
-                    totalBytes = targetAudio.length()
-
-                    val targetThumb = storage.thumbFileFor(category, taskId)
-                    if (extracted.thumbFile != null && extracted.thumbFile.exists()) {
-                        moveFile(extracted.thumbFile, targetThumb)
-                    }
-
-                    val finalDuration = if (extracted.durationMs > 0L) {
-                        extracted.durationMs
+                    Result.success()
+                },
+                onFailure = { error ->
+                    isTerminal.set(true)
+                    runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+                    val fullLog = if (error is ExtractorException) {
+                        error.fullLog
                     } else {
-                        storage.readDurationMs(targetAudio)
+                        error.stackTraceToString().take(4000)
                     }
-
-                    reelDao.insert(
-                        ReelEntity(
-                            id = taskId,
-                            category = category,
-                            sourceUrl = url,
-                            platform = extracted.platform,
-                            title = extracted.title,
-                            localVideoPath = targetAudio.absolutePath,
-                            thumbPath = targetThumb.takeIf { it.exists() }?.absolutePath.orEmpty(),
-                            durationMs = finalDuration,
-                            fileSizeBytes = totalBytes,
-                            createdAt = System.currentTimeMillis(),
-                            mediaType = MediaType.AUDIO,
-                            carouselPaths = ""
-                        )
+                    val shortErr = error.message?.take(160) ?: "Download failed"
+                    taskDao.markFailed(
+                        id = taskId,
+                        title = if (isPrivate) "Private item" else resolvedTitleRef.get(),
+                        errorMessage = shortErr,
+                        errorLog = fullLog
                     )
-                } else if (extracted.mediaType == MediaType.VIDEO) {
-                    val srcVideo = extracted.mediaFiles.first()
-                    val ext = srcVideo.extension.lowercase().ifBlank { "mp4" }
-                    val targetVideo = storage.videoFileFor(category, taskId, ext)
-                    moveFile(srcVideo, targetVideo)
-                    savedPaths.add(targetVideo.absolutePath)
-                    totalBytes = targetVideo.length()
 
-                    val targetThumb = storage.thumbFileFor(category, taskId)
-                    if (extracted.thumbFile != null && extracted.thumbFile.exists()) {
-                        moveFile(extracted.thumbFile, targetThumb)
-                    } else {
-                        storage.generateThumbnailIfNeeded(targetVideo, targetThumb)
-                    }
-
-                    val finalDuration = if (extracted.durationMs > 0L) {
-                        extracted.durationMs
-                    } else {
-                        storage.readDurationMs(targetVideo)
-                    }
-                    val (videoWidth, videoHeight) = storage.readVideoDimensions(targetVideo)
-
-                    reelDao.insert(
-                        ReelEntity(
-                            id = taskId,
-                            category = category,
-                            sourceUrl = url,
-                            platform = extracted.platform,
-                            title = extracted.title,
-                            localVideoPath = targetVideo.absolutePath,
-                            thumbPath = targetThumb.takeIf { it.exists() }?.absolutePath.orEmpty(),
-                            durationMs = finalDuration,
-                            fileSizeBytes = totalBytes,
-                            createdAt = System.currentTimeMillis(),
-                            mediaType = MediaType.VIDEO,
-                            carouselPaths = "",
-                            width = videoWidth,
-                            height = videoHeight
-                        )
-                    )
-                } else {
-                    val videoExts = setOf("mp4", "mkv", "webm", "mov", "m4v")
-                    extracted.mediaFiles.forEachIndexed { idx, srcSlide ->
-                        val ext = srcSlide.extension.lowercase().ifBlank { "jpg" }
-                        val targetSlide = storage.photoFileFor(category, taskId, idx, ext)
-                        moveFile(srcSlide, targetSlide)
-                        savedPaths.add(targetSlide.absolutePath)
-                        totalBytes += targetSlide.length()
-                    }
-                    val primarySlide = savedPaths.first()
-                    val primaryFile = File(primarySlide)
-                    val thumbPath = if (primaryFile.extension.lowercase() in videoExts) {
-                        val generated = storage.thumbFileFor(category, taskId)
-                        storage.generateThumbnailIfNeeded(primaryFile, generated)
-                        generated.takeIf { it.exists() }?.absolutePath ?: primarySlide
-                    } else {
-                        primarySlide
-                    }
-                    reelDao.insert(
-                        ReelEntity(
-                            id = taskId,
-                            category = category,
-                            sourceUrl = url,
-                            platform = extracted.platform,
-                            title = extracted.title,
-                            localVideoPath = primarySlide,
-                            thumbPath = thumbPath,
-                            durationMs = 0L,
-                            fileSizeBytes = totalBytes,
-                            createdAt = System.currentTimeMillis(),
-                            mediaType = MediaType.PHOTO,
-                            carouselPaths = if (savedPaths.size > 1) savedPaths.joinToString("|") else ""
-                        )
-                    )
-                }
-
-                runCatching { File(storage.tempDir, taskId).deleteRecursively() }
-
-                taskDao.updateProgress(
-                    id = taskId,
-                    status = DownloadStatus.COMPLETED,
-                    progress = 1f,
-                    etaSeconds = 0L,
-                    title = if (isPrivate) "Private item" else extracted.title,
-                    errorMessage = null,
-                    errorLog = null
-                )
-
-                val doneTitle = when {
-                    isPrivate -> "Private item saved"
-                    category == VaultCategory.MUSIC -> "Track saved"
-                    else -> "Download complete"
-                }
-                val doneText = when {
-                    isPrivate -> "Saved to locked vault"
-                    category == VaultCategory.MUSIC -> extracted.title.take(64).ifBlank { "Saved to Music" }
-                    extracted.mediaFiles.size > 1 -> "Saved ${extracted.mediaFiles.size} photos to vault"
-                    else -> extracted.title.take(64).ifBlank { "Saved to vault" }
-                }
-                cancelNotificationSafe(progressNotifId)
-                postNotificationSafe(
-                    notifId = resultNotifId,
-                    notification = buildFinalNotification(
+                    val failTitle = if (isPrivate) "Private download failed" else "Download failed"
+                    val failText = if (isPrivate) "Tap app to retry or inspect log" else shortErr
+                    cancelNotificationSafe(progressNotifId)
+                    postNotificationSafe(
                         notifId = resultNotifId,
-                        title = doneTitle,
-                        contentText = doneText,
-                        isError = false,
-                        category = category
+                        notification = buildFinalNotification(
+                            notifId = resultNotifId,
+                            title = failTitle,
+                            contentText = failText,
+                            isError = true,
+                            category = category
+                        )
                     )
-                )
-                Result.success()
-            },
-            onFailure = { error ->
-                runCatching { File(storage.tempDir, taskId).deleteRecursively() }
-                val fullLog = if (error is ExtractorException) {
-                    error.fullLog
-                } else {
-                    error.stackTraceToString().take(4000)
+                    Result.failure()
                 }
-                val shortErr = error.message?.take(160) ?: "Download failed"
-                taskDao.updateProgress(
+            )
+        } catch (ce: CancellationException) {
+            extractor.cancel(taskId)
+            runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+            throw ce
+        } catch (err: Throwable) {
+            isTerminal.set(true)
+            extractor.cancel(taskId)
+            runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+            val shortErr = err.message?.take(160) ?: "Download failed"
+            runCatching {
+                taskDao.markFailed(
                     id = taskId,
-                    status = DownloadStatus.FAILED,
-                    progress = 0f,
-                    etaSeconds = 0L,
-                    title = if (isPrivate) "Private item" else "",
+                    title = if (isPrivate) "Private item" else resolvedTitleRef.get(),
                     errorMessage = shortErr,
-                    errorLog = fullLog
+                    errorLog = err.stackTraceToString().take(4000)
                 )
-
-                val failTitle = if (isPrivate) "Private download failed" else "Download failed"
-                val failText = if (isPrivate) "Tap app to retry or inspect log" else shortErr
-                cancelNotificationSafe(progressNotifId)
-                postNotificationSafe(
-                    notifId = resultNotifId,
-                    notification = buildFinalNotification(
-                        notifId = resultNotifId,
-                        title = failTitle,
-                        contentText = failText,
-                        isError = true,
-                        category = category
-                    )
-                )
-                Result.failure()
             }
-        )
+            cancelNotificationSafe(progressNotifId)
+            postNotificationSafe(
+                notifId = resultNotifId,
+                notification = buildFinalNotification(
+                    notifId = resultNotifId,
+                    title = if (isPrivate) "Private download failed" else "Download failed",
+                    contentText = if (isPrivate) "Tap app to retry or inspect log" else shortErr,
+                    isError = true,
+                    category = category
+                )
+            )
+            return Result.failure()
         } finally {
+            isTerminal.set(true)
             cancelNotificationSafe(progressNotifId)
         }
     }
@@ -589,5 +759,8 @@ class DownloadWorker(
         const val KEY_COOKIE_HEADER = "cookie_header"
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val CHANNEL_ID = "reel_vault_downloads"
+        private const val WATCHDOG_INTERVAL_MS = 5_000L
+        private const val IDLE_TIMEOUT_MS = 180_000L
+        private const val POST_PROCESS_TIMEOUT_MS = 120_000L
     }
 }

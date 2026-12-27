@@ -30,10 +30,13 @@ interface VideoExtractor {
         userAgent: String? = null,
         cookieHeaderOverride: String? = null,
         audioOnly: Boolean = false,
-        onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit
+        onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit,
+        onTitleResolved: (title: String) -> Unit = {}
     ): Result<ExtractedMedia>
 
     fun cancel(taskId: String)
+
+    fun processIdFor(taskId: String): String = "rv_dl_$taskId"
 
     suspend fun updateExtractor(): Result<String>
 

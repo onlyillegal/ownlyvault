@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.work.Constraints
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.onlyillegal.reelvault.data.db.DownloadStatus
@@ -12,6 +13,7 @@ import com.onlyillegal.reelvault.data.db.DownloadTaskDao
 import com.onlyillegal.reelvault.data.db.DownloadTaskEntity
 import com.onlyillegal.reelvault.data.db.ReelDao
 import com.onlyillegal.reelvault.data.db.VaultCategory
+import com.onlyillegal.reelvault.data.extractor.BulkImportHelpers
 import com.onlyillegal.reelvault.data.extractor.SecureCookieStore
 import com.onlyillegal.reelvault.data.extractor.UrlUtils
 import com.onlyillegal.reelvault.data.extractor.VideoExtractor
@@ -221,10 +223,19 @@ class DownloadScheduler(
 
     fun retryAllFailed(onMessage: ((String) -> Unit)? = null) {
         appScope.launch(Dispatchers.IO) {
+            // Snapshot existing failed tasks before reconciliation so newly-interrupted rows stay visible
             val failed = taskDao.getFailedTasks()
+            val (removedSaved, markedInterrupted) = reconcileOrphanedTasksInternal()
+
             if (failed.isEmpty()) {
+                val msg = buildString {
+                    append("Queue refreshed")
+                    if (removedSaved > 0) append(" · cleared $removedSaved saved")
+                    if (markedInterrupted > 0) append(" · $markedInterrupted interrupted")
+                    if (removedSaved == 0 && markedInterrupted == 0) append(" · no failed tasks")
+                }
                 withContext(Dispatchers.Main) {
-                    onMessage?.invoke("Queue refreshed · no failed tasks")
+                    onMessage?.invoke(msg)
                 }
                 return@launch
             }
@@ -246,18 +257,97 @@ class DownloadScheduler(
                     exportToGalleryOnly = isGalleryTask
                 )
             }
-            withContext(Dispatchers.Main) {
+            val msg = buildString {
                 val label = if (failed.size == 1) "1 failed task" else "${failed.size} failed tasks"
-                onMessage?.invoke("Queue refreshed · retrying $label")
+                append("Queue refreshed · retrying $label")
+                if (removedSaved > 0) append(" · cleared $removedSaved saved")
+                if (markedInterrupted > 0) append(" · $markedInterrupted interrupted")
+            }
+            withContext(Dispatchers.Main) {
+                onMessage?.invoke(msg)
             }
         }
     }
 
+    fun reconcileOnStartup() {
+        appScope.launch(Dispatchers.IO) {
+            runCatching { reconcileOrphanedTasksInternal() }
+        }
+    }
+
+    private suspend fun reconcileOrphanedTasksInternal(): Pair<Int, Int> {
+        val activeTasks = taskDao.getActiveTasks()
+        if (activeTasks.isEmpty()) return 0 to 0
+
+        val existingUrls = reelDao.getAllSourceUrls()
+        val exactUrls = HashSet<String>(existingUrls.size)
+        val dedupKeys = HashSet<String>(existingUrls.size)
+        for (url in existingUrls) {
+            val trimmed = url.trim()
+            if (trimmed.isNotEmpty()) {
+                exactUrls.add(trimmed)
+                val key = BulkImportHelpers.dedupKeyForUrl(trimmed)
+                if (key.isNotEmpty()) dedupKeys.add(key)
+            }
+        }
+
+        var removedSaved = 0
+        var markedInterrupted = 0
+
+        for (task in activeTasks) {
+            val hasActiveWork = hasActiveWorkManagerJob(task)
+            if (hasActiveWork) continue
+
+            val isGalleryTask = task.title.endsWith("→ Gallery")
+            val trimmedUrl = task.url.trim()
+            val dedupKey = BulkImportHelpers.dedupKeyForUrl(trimmedUrl)
+            val alreadyInVault = !isGalleryTask && (
+                trimmedUrl in exactUrls || (dedupKey.isNotEmpty() && dedupKey in dedupKeys)
+            )
+
+            if (alreadyInVault) {
+                taskDao.deleteById(task.id)
+                removedSaved++
+            } else {
+                taskDao.markFailed(
+                    id = task.id,
+                    title = "",
+                    errorMessage = "Interrupted — tap to retry",
+                    errorLog = "No active WorkManager job found during queue reconciliation."
+                )
+                markedInterrupted++
+            }
+        }
+
+        return removedSaved to markedInterrupted
+    }
+
+    private fun hasActiveWorkManagerJob(task: DownloadTaskEntity): Boolean {
+        val byIdActive = task.workId?.let { rawId ->
+            runCatching {
+                val info = workManager.getWorkInfoById(UUID.fromString(rawId)).get()
+                info != null && isWorkInfoActive(info.state)
+            }.getOrDefault(false)
+        } ?: false
+        if (byIdActive) return true
+
+        return runCatching {
+            val infos = workManager.getWorkInfosByTag("download_${task.id}").get()
+            infos.any { isWorkInfoActive(it.state) }
+        }.getOrDefault(false)
+    }
+
+    private fun isWorkInfoActive(state: WorkInfo.State): Boolean =
+        state == WorkInfo.State.ENQUEUED ||
+            state == WorkInfo.State.RUNNING ||
+            state == WorkInfo.State.BLOCKED
+
     fun cancel(task: DownloadTaskEntity) {
-        extractor.cancel(task.id)
+        runCatching { extractor.cancel(task.id) }
         task.workId?.let { workId ->
             runCatching { workManager.cancelWorkById(UUID.fromString(workId)) }
         }
+        runCatching { workManager.cancelAllWorkByTag("download_${task.id}") }
         appScope.launch(Dispatchers.IO) {
             taskDao.deleteById(task.id)
         }

@@ -57,6 +57,7 @@ class ReelVaultApp : Application() {
             cookiesEnabledProvider = { preferences.settingsFlow.first().cookiesEnabled }
         )
 
+        downloadScheduler.reconcileOnStartup()
         DirectShareHelper.publishShortcuts(this)
     }
 

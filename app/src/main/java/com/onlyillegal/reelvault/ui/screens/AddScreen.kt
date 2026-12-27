@@ -130,6 +130,9 @@ fun AddScreen(
 
     val detectedPackCode = remember(urlText) { SharePackCodec.extractPackCode(urlText) }
     val isUrlValid = UrlUtils.extractFirstUrl(urlText) != null
+    val activeTasks = remember(tasks) {
+        tasks.filter { it.status != DownloadStatus.COMPLETED }
+    }
 
     fun openPackPreview(rawCode: String): Boolean {
         return SharePackCodec.decode(rawCode).fold(
@@ -522,7 +525,7 @@ fun AddScreen(
                 }
             }
 
-            if (tasks.isNotEmpty()) {
+            if (activeTasks.isNotEmpty()) {
                 item(key = "queue_header") {
                     Row(
                         modifier = Modifier
@@ -547,7 +550,7 @@ fun AddScreen(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "${tasks.size}",
+                                text = "${activeTasks.size}",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -558,7 +561,7 @@ fun AddScreen(
                     }
                 }
 
-                items(tasks, key = { it.id }) { task ->
+                items(activeTasks, key = { it.id }) { task ->
                     DownloadQueueRow(
                         task = task,
                         onRetry = { onRetry(task) },
@@ -977,13 +980,27 @@ private fun DownloadQueueRow(
     val isFailed = task.status == DownloadStatus.FAILED
     val isNsfw = task.category == VaultCategory.NSFW
     val displayTitle = if (isNsfw) "Private item" else task.title.ifBlank { "${task.platform} item" }
+    val pct = (task.progress * 100).toInt().coerceIn(0, 100)
+    val stageLabel = if (task.status == DownloadStatus.DOWNLOADING) {
+        task.errorMessage?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+    val isPostProcessing = task.status == DownloadStatus.DOWNLOADING && (stageLabel != null || pct >= 100)
     val statusText = when (task.status) {
         DownloadStatus.QUEUED -> "Queued"
         DownloadStatus.EXTRACTING -> "Preparing..."
-        DownloadStatus.DOWNLOADING -> {
-            val pct = (task.progress * 100).toInt().coerceIn(0, 100)
-            val eta = FormatUtils.formatEta(task.etaSeconds)
-            if (eta.isNotEmpty()) "$pct%  •  $eta" else "$pct%"
+        DownloadStatus.DOWNLOADING -> when {
+            stageLabel != null -> stageLabel
+            pct >= 100 -> when {
+                isNsfw -> "Processing…"
+                task.category == VaultCategory.MUSIC -> "Processing audio…"
+                else -> "Saving…"
+            }
+            else -> {
+                val eta = FormatUtils.formatEta(task.etaSeconds)
+                if (eta.isNotEmpty()) "$pct%  •  $eta" else "$pct%"
+            }
         }
         DownloadStatus.FAILED -> task.errorMessage?.take(90) ?: "Failed — tap log"
         DownloadStatus.COMPLETED -> "Saved"
@@ -1021,13 +1038,22 @@ private fun DownloadQueueRow(
                         )
                     }
                     DownloadStatus.DOWNLOADING -> {
-                        CircularProgressIndicator(
-                            progress = { task.progress.coerceIn(0.05f, 1f) },
-                            modifier = Modifier.size(30.dp),
-                            strokeWidth = 2.6.dp,
-                            color = VaultColors.PopSage,
-                            trackColor = Color.White.copy(alpha = 0.12f)
-                        )
+                        if (isPostProcessing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(30.dp),
+                                strokeWidth = 2.6.dp,
+                                color = VaultColors.PopMarigold,
+                                trackColor = Color.White.copy(alpha = 0.12f)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                progress = { task.progress.coerceIn(0.05f, 1f) },
+                                modifier = Modifier.size(30.dp),
+                                strokeWidth = 2.6.dp,
+                                color = VaultColors.PopSage,
+                                trackColor = Color.White.copy(alpha = 0.12f)
+                            )
+                        }
                     }
                     DownloadStatus.FAILED -> {
                         Box(

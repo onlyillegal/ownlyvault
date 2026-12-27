@@ -267,9 +267,71 @@ class BulkImportHelpersTest {
             BulkImportHelpers.deriveYouTubeChannelPlaylistIds("UCxyz123", shortsOnly = true)
         )
         assertEquals(
-            listOf("UUxyz123"),
+            listOf("UULFxyz123", "UUxyz123"),
             BulkImportHelpers.deriveYouTubeChannelPlaylistIds("UCxyz123", shortsOnly = false)
         )
+    }
+
+    @Test
+    fun normalizesShortsVsVideosAndDetectsChipLabels() {
+        // Channel input detection (true for handles & channel paths, false for playlists/videos/IG)
+        assertTrue(BulkImportHelpers.isYouTubeChannelInput("@veritasium"))
+        assertTrue(BulkImportHelpers.isYouTubeChannelInput("/@veritasium"))
+        assertTrue(BulkImportHelpers.isYouTubeChannelInput("/channel/UCabc123_-99"))
+        assertTrue(BulkImportHelpers.isYouTubeChannelInput("/c/SomeChannel"))
+        assertTrue(BulkImportHelpers.isYouTubeChannelInput("/user/SomeUser"))
+        assertTrue(BulkImportHelpers.isYouTubeChannelInput("https://www.youtube.com/@mkbhd/shorts"))
+        assertTrue(BulkImportHelpers.isYouTubeChannelInput("https://www.youtube.com/@mkbhd/videos"))
+        assertTrue(!BulkImportHelpers.isYouTubeChannelInput("https://www.youtube.com/playlist?list=PL1234567890"))
+        assertTrue(!BulkImportHelpers.isYouTubeChannelInput("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertTrue(!BulkImportHelpers.isYouTubeChannelInput("https://www.instagram.com/someuser/"))
+        assertTrue(!BulkImportHelpers.isYouTubeChannelInput(""))
+
+        // Explicit Shorts vs Long Videos normalization
+        assertEquals(
+            "https://www.youtube.com/@veritasium/shorts",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("@veritasium", preferShorts = true).getOrNull()
+        )
+        assertEquals(
+            "https://www.youtube.com/@veritasium/videos",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("@veritasium", preferShorts = false).getOrNull()
+        )
+        assertEquals(
+            "https://www.youtube.com/@veritasium/shorts",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("/@veritasium", preferShorts = true).getOrNull()
+        )
+        assertEquals(
+            "https://www.youtube.com/channel/UCabc123_-99/shorts",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("/channel/UCabc123_-99", preferShorts = true).getOrNull()
+        )
+        assertEquals(
+            "https://www.youtube.com/c/SomeChannel/videos",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("https://www.youtube.com/c/SomeChannel/shorts", preferShorts = false).getOrNull()
+        )
+        assertEquals(
+            "https://www.youtube.com/user/SomeUser/shorts",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("https://www.youtube.com/user/SomeUser/videos", preferShorts = true).getOrNull()
+        )
+        // Playlists ignore preferShorts and canonicalize cleanly
+        assertEquals(
+            "https://www.youtube.com/playlist?list=PL1234567890",
+            BulkImportHelpers.normalizeYouTubeSourceUrl("https://www.youtube.com/playlist?list=PL1234567890&si=abc", preferShorts = true).getOrNull()
+        )
+
+        // Tab auto-selection detection
+        assertEquals(true, BulkImportHelpers.youTubeSourceTabFromUrl("https://www.youtube.com/@mkbhd/shorts"))
+        assertEquals(true, BulkImportHelpers.youTubeSourceTabFromUrl("/@mkbhd/shorts/"))
+        assertEquals(false, BulkImportHelpers.youTubeSourceTabFromUrl("https://www.youtube.com/@mkbhd/videos"))
+        assertEquals(false, BulkImportHelpers.youTubeSourceTabFromUrl("/@mkbhd/videos"))
+        assertNull(BulkImportHelpers.youTubeSourceTabFromUrl("https://www.youtube.com/@mkbhd"))
+        assertNull(BulkImportHelpers.youTubeSourceTabFromUrl("https://www.youtube.com/playlist?list=PL1234567890"))
+
+        // Source card chip labels
+        assertEquals("Shorts", BulkImportHelpers.youTubeSourceChipLabel("https://www.youtube.com/@mkbhd/shorts"))
+        assertEquals("Shorts", BulkImportHelpers.youTubeSourceChipLabel("https://www.youtube.com/channel/UCabc/shorts/"))
+        assertEquals("Videos", BulkImportHelpers.youTubeSourceChipLabel("https://www.youtube.com/@mkbhd/videos"))
+        assertEquals("Videos", BulkImportHelpers.youTubeSourceChipLabel("https://www.youtube.com/@mkbhd"))
+        assertEquals("Playlist", BulkImportHelpers.youTubeSourceChipLabel("https://www.youtube.com/playlist?list=PL1234567890"))
     }
 
     @Test

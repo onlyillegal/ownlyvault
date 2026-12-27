@@ -107,9 +107,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.data.extractor.UrlUtils
 import com.onlyillegal.reelvault.ui.components.FormatUtils
-import com.onlyillegal.reelvault.ui.components.LiquidGlassSurface
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
+import com.onlyillegal.reelvault.ui.theme.bounceClick
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -1513,12 +1514,12 @@ fun InAppBrowserScreen(
             )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Minimal dark AMOLED browser toolbar (completely hidden in chromeless YouTube app mode)
+            // Minimal dark browser toolbar (completely hidden in chromeless YouTube app mode)
             if (!youtubeAppMode) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0A0A0C))
+                        .background(VaultColors.CharcoalDock)
                         .padding(horizontal = 4.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
@@ -1549,10 +1550,10 @@ fun InAppBrowserScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(36.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF161619))
-                            .border(1.dp, config.defaultBorderColor, RoundedCornerShape(18.dp))
-                            .padding(horizontal = 11.dp),
+                            .clip(CircleShape)
+                            .background(VaultColors.CharcoalCard)
+                            .border(1.dp, config.defaultBorderColor, CircleShape)
+                            .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         BasicTextField(
@@ -1747,7 +1748,7 @@ fun InAppBrowserScreen(
                         modifier = Modifier
                             .fillMaxWidth(activeTab.loadProgress / 100f)
                             .height(2.dp)
-                            .background(VaultColors.TextPrimary)
+                            .background(VaultColors.PopIndigo)
                     )
                 }
             } else if (!youtubeAppMode) {
@@ -1790,16 +1791,15 @@ fun InAppBrowserScreen(
                 .then(if (youtubeAppMode) Modifier.navigationBarsPadding() else Modifier)
                 .padding(bottom = if (youtubeAppMode) 90.dp else 22.dp)
         ) {
-            LiquidGlassSurface(
-                modifier = Modifier.clickable {
-                    showExtraStreams = false
-                    showStreamsSheet = true
-                },
-                shape = RoundedCornerShape(26.dp),
-                fillColor = VaultColors.GlassFillStrong,
-                borderColor = config.specularBorderColor,
-                borderWidth = 1.dp,
-                specularAlpha = 0.14f
+            Box(
+                modifier = Modifier
+                    .bounceClick(pressedScale = 0.94f, haptic = true) {
+                        showExtraStreams = false
+                        showStreamsSheet = true
+                    }
+                    .clip(CircleShape)
+                    .background(VaultColors.PopIndigo)
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -1809,17 +1809,18 @@ fun InAppBrowserScreen(
                     Icon(
                         imageVector = Icons.Rounded.Download,
                         contentDescription = null,
-                        tint = VaultColors.TextPrimary,
+                        tint = VaultColors.LightInk,
                         modifier = Modifier.size(19.dp)
                     )
                     Text(
-                        text = "Download (${detectedStreams.size})",
+                        text = "DOWNLOAD (${detectedStreams.size})",
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.5.sp,
                             fontFeatureSettings = "tnum"
                         ),
-                        color = VaultColors.TextPrimary
+                        color = VaultColors.LightInk
                     )
                 }
             }
@@ -1831,8 +1832,9 @@ fun InAppBrowserScreen(
         ModalBottomSheet(
             onDismissRequest = { showTabsSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk
         ) {
             Column(
                 modifier = Modifier
@@ -1944,8 +1946,9 @@ fun InAppBrowserScreen(
         ModalBottomSheet(
             onDismissRequest = { showLibrarySheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk
         ) {
             Column(
                 modifier = Modifier
@@ -2093,9 +2096,10 @@ fun InAppBrowserScreen(
                 showStreamsSheet = false
             },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.65f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -2140,14 +2144,14 @@ fun InAppBrowserScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF16161B))
+                                    .clip(VaultShapes.BentoTile)
+                                    .background(VaultColors.CharcoalCard)
                                     .border(
                                         1.dp,
-                                        VaultColors.SavedCheck.copy(alpha = 0.45f),
-                                        RoundedCornerShape(14.dp)
+                                        VaultColors.PopSage.copy(alpha = 0.55f),
+                                        VaultShapes.BentoTile
                                     )
-                                    .padding(12.dp),
+                                    .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
@@ -2157,19 +2161,17 @@ fun InAppBrowserScreen(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .background(
-                                                VaultColors.SavedCheck.copy(alpha = 0.18f),
-                                                RoundedCornerShape(6.dp)
-                                            )
-                                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                                            .clip(CircleShape)
+                                            .background(VaultColors.PopSage)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
                                         Text(
                                             text = "PAGE",
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 fontSize = 10.sp,
-                                                fontWeight = FontWeight.SemiBold
+                                                fontWeight = FontWeight.ExtraBold
                                             ),
-                                            color = VaultColors.SavedCheck
+                                            color = VaultColors.DarkInk
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
@@ -2288,20 +2290,20 @@ fun InAppBrowserScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
+                                        .clip(CircleShape)
                                         .background(
-                                            if (stream.isYouTubePage) VaultColors.SubtleDanger.copy(alpha = 0.24f)
-                                            else Color.White.copy(alpha = 0.14f),
-                                            RoundedCornerShape(6.dp)
+                                            if (stream.isYouTubePage) VaultColors.PopCoral
+                                            else VaultColors.PopIceBlue
                                         )
-                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
                                     Text(
                                         text = stream.badge,
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.ExtraBold
                                         ),
-                                        color = VaultColors.TextPrimary
+                                        color = VaultColors.DarkInk
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
@@ -2456,9 +2458,10 @@ fun InAppBrowserScreen(
         ModalBottomSheet(
             onDismissRequest = { copyPromptUrl = null },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.65f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -2608,28 +2611,35 @@ private fun StreamDestButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val config = LocalGlassConfig.current
+    val (bg, fg) = when {
+        label.equals("Vault", ignoreCase = true) -> VaultColors.PopIndigo to VaultColors.LightInk
+        label.equals("Private", ignoreCase = true) -> VaultColors.PopCoral to VaultColors.DarkInk
+        label.equals("Music", ignoreCase = true) -> VaultColors.PopMarigold to VaultColors.DarkInk
+        else -> VaultColors.PopSage to VaultColors.DarkInk
+    }
     Row(
         modifier = modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.08f))
-            .border(1.dp, config.defaultBorderColor, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .height(40.dp)
+            .bounceClick(pressedScale = 0.95f, onClick = onClick)
+            .clip(CircleShape)
+            .background(bg),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = VaultColors.TextPrimary,
-            modifier = Modifier.size(14.dp)
+            tint = fg,
+            modifier = Modifier.size(15.dp)
         )
         Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-            color = VaultColors.TextPrimary
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            color = fg
         )
     }
 }

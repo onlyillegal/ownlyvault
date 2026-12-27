@@ -1,9 +1,7 @@
 package com.onlyillegal.reelvault.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,8 +9,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,11 +56,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -85,10 +82,15 @@ import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.data.extractor.UrlUtils
 import com.onlyillegal.reelvault.data.share.SharePackCodec
 import com.onlyillegal.reelvault.data.share.SharePackItem
+import com.onlyillegal.reelvault.ui.components.BentoArrowBadge
+import com.onlyillegal.reelvault.ui.components.BentoScreenTitle
 import com.onlyillegal.reelvault.ui.components.FormatUtils
-import com.onlyillegal.reelvault.ui.components.LiquidGlassSurface
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
+import com.onlyillegal.reelvault.ui.components.WhiteActionCircleButton
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultMotion
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
+import com.onlyillegal.reelvault.ui.theme.bounceClick
 
 @Composable
 fun AddScreen(
@@ -185,326 +187,259 @@ fun AddScreen(
             .statusBarsPadding()
             .imePadding()
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .animateContentSize(animationSpec = VaultMotion.contentSizeSpring),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 12.dp,
+                bottom = 114.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Spacer(modifier = Modifier.weight(if (tasks.isEmpty()) 1f else 0.72f))
-
-            // Hero Center Liquid Glass "Add Link" Button
-            val heroInteraction = remember { MutableInteractionSource() }
-            val heroPressed by heroInteraction.collectIsPressedAsState()
-            val heroScale by animateFloatAsState(
-                targetValue = if (heroPressed) 0.95f else 1f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "heroScale"
-            )
-
-            LiquidGlassSurface(
-                modifier = Modifier
-                    .height(68.dp)
-                    .width(230.dp)
-                    .graphicsLayer {
-                        scaleX = heroScale
-                        scaleY = heroScale
-                    }
-                    .clickable(
-                        interactionSource = heroInteraction,
-                        indication = null,
-                        onClick = ::triggerAddLink
-                    ),
-                shape = RoundedCornerShape(34.dp),
-                fillColor = VaultColors.GlassFillStrong,
-                borderColor = config.specularBorderColor,
-                borderWidth = 1.dp,
-                specularAlpha = 0.14f
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = if (inputVisible) Icons.Rounded.ContentPaste else Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = VaultColors.TextPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = if (inputVisible) "Paste Link" else "Add Link",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.3).sp
-                        ),
-                        color = VaultColors.TextPrimary
-                    )
-                }
+            item(key = "add_header") {
+                BentoScreenTitle(
+                    title = "ADD",
+                    subtitle = "Save links, packs & streams offline",
+                    accentColor = VaultColors.PopIndigo,
+                    leadingIcon = Icons.Rounded.Add,
+                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            LiquidGlassSurface(
-                modifier = Modifier
-                    .height(44.dp)
-                    .clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenBrowser()
-                    },
-                shape = RoundedCornerShape(22.dp),
-                fillColor = VaultColors.GlassFillSubtle,
-                borderColor = config.defaultBorderColor,
-                borderWidth = 1.dp,
-                specularAlpha = 0.08f
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Public,
-                        contentDescription = null,
-                        tint = VaultColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Browse & Grab",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = VaultColors.TextPrimary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            LiquidGlassSurface(
-                modifier = Modifier
-                    .height(44.dp)
-                    .clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenYouTube()
-                    },
-                shape = RoundedCornerShape(22.dp),
-                fillColor = VaultColors.GlassFillSubtle,
-                borderColor = config.defaultBorderColor,
-                borderWidth = 1.dp,
-                specularAlpha = 0.08f
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SmartDisplay,
-                        contentDescription = null,
-                        tint = VaultColors.SubtleDanger,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "YouTube",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = VaultColors.TextPrimary
-                    )
-                }
-            }
-
-            // Sleek Liquid Glass URL Input Bar + 1-Tap Category Buttons
-            AnimatedVisibility(
-                visible = inputVisible,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                Column(
+            // 1. Hero Bento Card: + ADD LINK (Indigo #6B73FF)
+            item(key = "bento_add_link") {
+                BentoActionCard(
+                    title = if (inputVisible) "PASTE LINK" else "+ ADD LINK",
+                    subtitle = "Auto-detects clipboard links & RV1 packs",
+                    icon = if (inputVisible) Icons.Rounded.ContentPaste else Icons.Rounded.Add,
+                    containerColor = VaultColors.PopIndigo,
+                    contentColor = VaultColors.LightInk,
+                    subtitleColor = Color.White.copy(alpha = 0.82f),
+                    iconBadgeColor = Color.White.copy(alpha = 0.20f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .height(124.dp),
+                    onClick = ::triggerAddLink
+                )
+            }
+
+            // 2 & 3. Bento Row: BROWSE & GRAB (Marigold #F9C952) → YOUTUBE (Coral #FF6550)
+            item(key = "bento_browser_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    LiquidGlassSurface(
+                    BentoActionCard(
+                        title = "BROWSE\n& GRAB",
+                        subtitle = "Sniff streams",
+                        icon = Icons.Rounded.Public,
+                        containerColor = VaultColors.PopMarigold,
+                        contentColor = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        iconBadgeColor = VaultColors.DarkInk.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(148.dp),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenBrowser()
+                        }
+                    )
+                    BentoActionCard(
+                        title = "YOUTUBE",
+                        subtitle = "Ad-free mode",
+                        icon = Icons.Rounded.SmartDisplay,
+                        containerColor = VaultColors.PopCoral,
+                        contentColor = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        iconBadgeColor = VaultColors.DarkInk.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(148.dp),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenYouTube()
+                        }
+                    )
+                }
+            }
+
+            // Collapsible URL Input Bar + 1-Tap Category Pop Pills
+            item(key = "add_input_drawer") {
+                AnimatedVisibility(
+                    visible = inputVisible,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp),
-                        shape = RoundedCornerShape(27.dp),
-                        fillColor = VaultColors.GlassFill,
-                        borderColor = if (isUrlValid) config.specularBorderColor else config.defaultBorderColor
+                            .clip(VaultShapes.BentoCard)
+                            .background(VaultColors.CharcoalCard)
+                            .border(1.dp, config.specularBorderColor, VaultShapes.BentoCard)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .height(50.dp)
+                                .clip(CircleShape)
+                                .background(VaultColors.CharcoalDock)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isUrlValid) VaultColors.PopSage else config.defaultBorderColor,
+                                    shape = CircleShape
+                                )
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (urlText.isEmpty()) {
-                                    Text(
-                                        text = "https://...",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = VaultColors.TextTertiary
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (urlText.isEmpty()) {
+                                        Text(
+                                            text = "https://...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = VaultColors.SubtleInk
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = urlText,
+                                        onValueChange = { urlText = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = VaultColors.LightInk
+                                        ),
+                                        cursorBrush = SolidColor(VaultColors.PopMarigold),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Uri,
+                                            imeAction = ImeAction.Done
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onDone = { keyboard?.hide() }
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(focusRequester)
                                     )
                                 }
-                                BasicTextField(
-                                    value = urlText,
-                                    onValueChange = { urlText = it },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        color = VaultColors.TextPrimary
-                                    ),
-                                    cursorBrush = SolidColor(VaultColors.TextPrimary),
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Uri,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onDone = { keyboard?.hide() }
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(focusRequester)
+
+                                if (urlText.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .clickable { urlText = "" },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear",
+                                            tint = VaultColors.MutedInk,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                clipboard.getText()?.text?.let { urlText = it.trim() }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentPaste,
+                                            contentDescription = "Paste",
+                                            tint = VaultColors.PopIceBlue,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val extractedPreviewUrl = UrlUtils.extractFirstUrl(urlText)
+                        if (detectedPackCode != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bounceClick(pressedScale = 0.97f) { openPackPreview(detectedPackCode) }
+                                    .clip(VaultShapes.BentoInner)
+                                    .background(VaultColors.PopIceBlue)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = "RV1 Pack Code detected · Tap to preview & import",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = VaultColors.DarkInk
                                 )
                             }
-
-                            if (urlText.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clickable { urlText = "" },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Clear",
-                                        tint = VaultColors.TextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clickable {
-                                            clipboard.getText()?.text?.let { urlText = it.trim() }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ContentPaste,
-                                        contentDescription = "Paste",
-                                        tint = VaultColors.TextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                        } else if (extractedPreviewUrl != null && UrlUtils.isYouTubePlaylistUrl(extractedPreviewUrl)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(VaultColors.PopMarigold.copy(alpha = 0.18f))
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = if (UrlUtils.isMusicYouTubeUrl(extractedPreviewUrl)) {
+                                        "YouTube Music playlist · defaults to Music"
+                                    } else {
+                                        "YouTube playlist detected · queues all items"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                                    color = VaultColors.PopMarigold
+                                )
                             }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    val extractedPreviewUrl = UrlUtils.extractFirstUrl(urlText)
-                    if (detectedPackCode != null) {
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .clickable { openPackPreview(detectedPackCode) },
-                            shape = RoundedCornerShape(14.dp),
-                            fillColor = VaultColors.GlassFillStrong,
-                            borderColor = config.specularBorderColor
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "RV1 Pack Code detected · Tap to preview & import",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = VaultColors.TextPrimary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                            )
-                        }
-                    } else if (extractedPreviewUrl != null && UrlUtils.isYouTubePlaylistUrl(extractedPreviewUrl)) {
-                        Text(
-                            text = if (UrlUtils.isMusicYouTubeUrl(extractedPreviewUrl)) {
-                                "YouTube Music playlist · defaults to Music"
-                            } else {
-                                "YouTube playlist detected · queues all items"
-                            },
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                            color = VaultColors.TextSecondary,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(4.dp))
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(58.dp)
-                                .clickable(enabled = isUrlValid) { submitCategory(VaultCategory.SFW) },
-                            shape = RoundedCornerShape(22.dp),
-                            fillColor = if (isUrlValid) VaultColors.GlassFillStrong else VaultColors.GlassFillSubtle,
-                            borderColor = if (isUrlValid) config.specularBorderColor else config.defaultBorderColor,
-                            specularAlpha = if (isUrlValid) 0.12f else 0.04f
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SmartDisplay,
+                            SaveTargetPill(
+                                icon = Icons.Rounded.SmartDisplay,
                                 contentDescription = "Save to Main Vault",
-                                tint = if (isUrlValid) VaultColors.TextPrimary else VaultColors.TextTertiary,
-                                modifier = Modifier.size(26.dp)
+                                enabled = isUrlValid,
+                                activeColor = VaultColors.PopIndigo,
+                                activeInk = VaultColors.LightInk,
+                                modifier = Modifier.weight(1f),
+                                onClick = { submitCategory(VaultCategory.SFW) }
                             )
-                        }
-
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(58.dp)
-                                .clickable(enabled = isUrlValid) { submitCategory(VaultCategory.MUSIC) },
-                            shape = RoundedCornerShape(22.dp),
-                            fillColor = if (isUrlValid) VaultColors.GlassFillStrong else VaultColors.GlassFillSubtle,
-                            borderColor = if (isUrlValid) config.specularBorderColor else config.defaultBorderColor,
-                            specularAlpha = if (isUrlValid) 0.12f else 0.04f
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
+                            SaveTargetPill(
+                                icon = Icons.Rounded.MusicNote,
                                 contentDescription = "Save to Music",
-                                tint = if (isUrlValid) VaultColors.TextPrimary else VaultColors.TextTertiary,
-                                modifier = Modifier.size(25.dp)
+                                enabled = isUrlValid,
+                                activeColor = VaultColors.PopMarigold,
+                                activeInk = VaultColors.DarkInk,
+                                modifier = Modifier.weight(1f),
+                                onClick = { submitCategory(VaultCategory.MUSIC) }
                             )
-                        }
-
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(58.dp)
-                                .clickable(enabled = isUrlValid) { submitCategory(VaultCategory.NSFW) },
-                            shape = RoundedCornerShape(22.dp),
-                            fillColor = if (isUrlValid) VaultColors.GlassFillStrong else VaultColors.GlassFillSubtle,
-                            borderColor = if (isUrlValid) config.specularBorderColor else config.defaultBorderColor,
-                            specularAlpha = if (isUrlValid) 0.12f else 0.04f
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
+                            SaveTargetPill(
+                                icon = Icons.Rounded.Lock,
                                 contentDescription = "Save privately",
-                                tint = if (isUrlValid) VaultColors.TextPrimary else VaultColors.TextTertiary,
-                                modifier = Modifier.size(24.dp)
+                                enabled = isUrlValid,
+                                activeColor = VaultColors.PopCoral,
+                                activeInk = VaultColors.DarkInk,
+                                modifier = Modifier.weight(1f),
+                                onClick = { submitCategory(VaultCategory.NSFW) }
                             )
-                        }
-
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(58.dp)
-                                .clickable(enabled = isUrlValid) {
+                            SaveTargetPill(
+                                icon = Icons.Rounded.Download,
+                                contentDescription = "Save to Gallery",
+                                enabled = isUrlValid,
+                                activeColor = VaultColors.PopSage,
+                                activeInk = VaultColors.DarkInk,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
                                     if (detectedPackCode != null) {
                                         openPackPreview(detectedPackCode)
                                     } else {
@@ -520,17 +455,7 @@ fun AddScreen(
                                             keyboard?.hide()
                                         }
                                     }
-                                },
-                            shape = RoundedCornerShape(22.dp),
-                            fillColor = if (isUrlValid) VaultColors.GlassFillStrong else VaultColors.GlassFillSubtle,
-                            borderColor = if (isUrlValid) config.specularBorderColor else config.defaultBorderColor,
-                            specularAlpha = if (isUrlValid) 0.12f else 0.04f
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = "Save to Gallery",
-                                tint = if (isUrlValid) VaultColors.TextPrimary else VaultColors.TextTertiary,
-                                modifier = Modifier.size(25.dp)
+                                }
                             )
                         }
                     }
@@ -538,26 +463,49 @@ fun AddScreen(
             }
 
             if (tasks.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(28.dp))
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(bottom = 112.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(tasks, key = { it.id }) { task ->
-                        DownloadQueueRow(
-                            task = task,
-                            onRetry = { onRetry(task) },
-                            onDismiss = { onDismiss(task) },
-                            onViewLog = { logTask = task }
+                item(key = "queue_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "QUEUE",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.8.sp,
+                                fontSize = 14.sp
+                            ),
+                            color = VaultColors.LightInk
                         )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(VaultColors.PopIceBlue)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "${tasks.size}",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                ),
+                                color = VaultColors.DarkInk
+                            )
+                        }
                     }
                 }
-            } else {
-                Spacer(modifier = Modifier.weight(1.1f))
-                Spacer(modifier = Modifier.height(92.dp))
+
+                items(tasks, key = { it.id }) { task ->
+                    DownloadQueueRow(
+                        task = task,
+                        onRetry = { onRetry(task) },
+                        onDismiss = { onDismiss(task) },
+                        onViewLog = { logTask = task }
+                    )
+                }
             }
         }
     }
@@ -578,104 +526,104 @@ fun AddScreen(
                     .clickable(onClick = { logTask = null }),
                 contentAlignment = Alignment.Center
             ) {
-                LiquidGlassSurface(
+                Column(
                     modifier = Modifier
                         .padding(horizontal = 20.dp)
                         .fillMaxWidth()
-                        .clickable(enabled = false) {},
-                    shape = RoundedCornerShape(24.dp),
-                    fillColor = VaultColors.GlassFillStrong,
-                    borderColor = VaultColors.SubtleDanger.copy(alpha = 0.45f),
-                    blurRadiusPx = 0f
+                        .clip(VaultShapes.BentoHero)
+                        .background(VaultColors.CharcoalElevated)
+                        .border(1.dp, VaultColors.PopCoral.copy(alpha = 0.55f), VaultShapes.BentoHero)
+                        .clickable(enabled = false) {}
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
+                    Text(
+                        text = "DOWNLOAD ERROR LOG",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.5.sp
+                        ),
+                        color = VaultColors.PopCoral
+                    )
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .height(240.dp)
+                            .clip(VaultShapes.BentoInner)
+                            .background(VaultColors.CharcoalDock)
+                            .border(1.dp, config.defaultBorderColor, VaultShapes.BentoInner)
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp)
                     ) {
                         Text(
-                            text = "Download Error Log",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = VaultColors.TextPrimary
+                            text = fullLogText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            ),
+                            color = VaultColors.MutedInk
                         )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(240.dp)
-                                .background(Color(0xFF0A0A0C), RoundedCornerShape(14.dp))
-                                .border(1.dp, config.defaultBorderColor, RoundedCornerShape(14.dp))
-                                .verticalScroll(rememberScrollState())
-                                .padding(12.dp)
-                        ) {
-                            Text(
-                                text = fullLogText,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    lineHeight = 16.sp
-                                ),
-                                color = VaultColors.TextSecondary
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            LiquidGlassSurface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
-                                    .clickable {
-                                        clipboard.setText(AnnotatedString(fullLogText))
-                                        onShowMessage("Error log copied")
-                                    },
-                                shape = RoundedCornerShape(14.dp),
-                                fillColor = VaultColors.GlassFillSubtle
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = null,
-                                        tint = VaultColors.TextPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        "Copy Log",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = VaultColors.TextPrimary
-                                    )
+                                .weight(1f)
+                                .height(46.dp)
+                                .bounceClick(pressedScale = 0.95f) {
+                                    clipboard.setText(AnnotatedString(fullLogText))
+                                    onShowMessage("Error log copied")
                                 }
+                                .clip(CircleShape)
+                                .background(VaultColors.CharcoalCard)
+                                .border(1.dp, config.defaultBorderColor, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    tint = VaultColors.LightInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    "Copy Log",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = VaultColors.LightInk
+                                )
                             }
-                            LiquidGlassSurface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
-                                    .clickable {
-                                        logTask = null
-                                        onRetry(failed)
-                                    },
-                                shape = RoundedCornerShape(14.dp),
-                                fillColor = Color(0xE6FFFFFF),
-                                borderColor = Color.Transparent,
-                                specularAlpha = 0f
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        tint = VaultColors.PitchBlack,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        "Retry",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = VaultColors.PitchBlack
-                                    )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .bounceClick(pressedScale = 0.95f) {
+                                    logTask = null
+                                    onRetry(failed)
                                 }
+                                .clip(CircleShape)
+                                .background(VaultColors.PopCoral),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = VaultColors.DarkInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    "Retry",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VaultColors.DarkInk
+                                )
                             }
                         }
                     }
@@ -697,126 +645,126 @@ fun AddScreen(
                     .clickable(onClick = { pendingPackItems = null }),
                 contentAlignment = Alignment.Center
             ) {
-                LiquidGlassSurface(
+                Column(
                     modifier = Modifier
                         .padding(horizontal = 22.dp)
                         .fillMaxWidth()
-                        .clickable(enabled = false) {},
-                    shape = RoundedCornerShape(24.dp),
-                    fillColor = VaultColors.GlassFillStrong,
-                    borderColor = config.specularBorderColor,
-                    blurRadiusPx = 0f
+                        .clip(VaultShapes.BentoHero)
+                        .background(VaultColors.CharcoalElevated)
+                        .border(1.dp, config.specularBorderColor, VaultShapes.BentoHero)
+                        .clickable(enabled = false) {}
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Text(
+                        text = if (items.size == 1) "Import 1 item from pack?" else "Import ${items.size} items from pack?",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = VaultColors.LightInk
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .height(160.dp)
+                            .clip(VaultShapes.BentoInner)
+                            .background(VaultColors.CharcoalDock)
+                            .border(1.dp, config.defaultBorderColor, VaultShapes.BentoInner)
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items.take(12).forEach { packItem ->
+                            Text(
+                                text = "• ${packItem.title} (${packItem.category.name})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VaultColors.MutedInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (items.size > 12) {
+                            Text(
+                                text = "+${items.size - 12} more items",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VaultColors.PopIceBlue
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Duplicates already in your vault will be skipped.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VaultColors.SubtleInk
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PackImportTargetButton(
+                            label = "Keep original",
+                            containerColor = VaultColors.PopWhite,
+                            contentColor = VaultColors.DarkInk,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                pendingPackItems = null
+                                urlText = ""
+                                inputVisible = false
+                                onImportPack(items, null)
+                            }
+                        )
+                        PackImportTargetButton(
+                            label = "Vault",
+                            containerColor = VaultColors.PopIndigo,
+                            contentColor = VaultColors.LightInk,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                pendingPackItems = null
+                                urlText = ""
+                                inputVisible = false
+                                onImportPack(items, VaultCategory.SFW)
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PackImportTargetButton(
+                            label = "Private",
+                            containerColor = VaultColors.PopCoral,
+                            contentColor = VaultColors.DarkInk,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                pendingPackItems = null
+                                urlText = ""
+                                inputVisible = false
+                                onImportPack(items, VaultCategory.NSFW)
+                            }
+                        )
+                        PackImportTargetButton(
+                            label = "Music",
+                            containerColor = VaultColors.PopMarigold,
+                            contentColor = VaultColors.DarkInk,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                pendingPackItems = null
+                                urlText = ""
+                                inputVisible = false
+                                onImportPack(items, VaultCategory.MUSIC)
+                            }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .clickable { pendingPackItems = null }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (items.size == 1) "Import 1 item from pack?" else "Import ${items.size} items from pack?",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = VaultColors.TextPrimary
+                            text = "Cancel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VaultColors.MutedInk
                         )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(160.dp)
-                                .background(Color(0xFF0A0A0C), RoundedCornerShape(14.dp))
-                                .border(1.dp, config.defaultBorderColor, RoundedCornerShape(14.dp))
-                                .verticalScroll(rememberScrollState())
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items.take(12).forEach { packItem ->
-                                Text(
-                                    text = "• ${packItem.title} (${packItem.category.name})",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = VaultColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (items.size > 12) {
-                                Text(
-                                    text = "+${items.size - 12} more items",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = VaultColors.TextTertiary
-                                )
-                            }
-                        }
-                        Text(
-                            text = "Duplicates already in your vault will be skipped.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VaultColors.TextTertiary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PackImportTargetButton(
-                                label = "Keep original",
-                                primary = true,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    pendingPackItems = null
-                                    urlText = ""
-                                    inputVisible = false
-                                    onImportPack(items, null)
-                                }
-                            )
-                            PackImportTargetButton(
-                                label = "Vault",
-                                primary = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    pendingPackItems = null
-                                    urlText = ""
-                                    inputVisible = false
-                                    onImportPack(items, VaultCategory.SFW)
-                                }
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PackImportTargetButton(
-                                label = "Private",
-                                primary = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    pendingPackItems = null
-                                    urlText = ""
-                                    inputVisible = false
-                                    onImportPack(items, VaultCategory.NSFW)
-                                }
-                            )
-                            PackImportTargetButton(
-                                label = "Music",
-                                primary = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    pendingPackItems = null
-                                    urlText = ""
-                                    inputVisible = false
-                                    onImportPack(items, VaultCategory.MUSIC)
-                                }
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { pendingPackItems = null }
-                                .padding(vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Cancel",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = VaultColors.TextSecondary
-                            )
-                        }
                     }
                 }
             }
@@ -825,32 +773,136 @@ fun AddScreen(
 }
 
 @Composable
-private fun PackImportTargetButton(
-    label: String,
-    primary: Boolean,
+private fun BentoActionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    subtitleColor: Color,
+    iconBadgeColor: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
-            .height(42.dp)
-            .background(
-                if (primary) Color(0xE6FFFFFF) else Color.White.copy(alpha = 0.08f),
-                RoundedCornerShape(12.dp)
+            .bounceClick(pressedScale = 0.96f, haptic = true, onClick = onClick)
+            .clip(VaultShapes.BentoHero)
+            .background(containerColor)
+            .padding(18.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(iconBadgeColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            BentoArrowBadge(
+                size = 36.dp,
+                containerColor = VaultColors.PopWhite,
+                iconTint = VaultColors.DarkInk
             )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomStart)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.Black,
+                    fontSize = 19.sp,
+                    lineHeight = 21.sp,
+                    letterSpacing = 0.4.sp
+                ),
+                color = contentColor,
+                maxLines = 2
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp
+                ),
+                color = subtitleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SaveTargetPill(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    activeColor: Color,
+    activeInk: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(52.dp)
+            .bounceClick(enabled = enabled, pressedScale = 0.93f, onClick = onClick)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (enabled) activeColor else VaultColors.CharcoalDock)
             .border(
                 width = 1.dp,
-                color = if (primary) Color.Transparent else VaultColors.GlassBorder,
-                shape = RoundedCornerShape(12.dp)
-            )
-            .clickable(onClick = onClick),
+                color = if (enabled) Color.Transparent else VaultColors.CharcoalStrokeSubtle,
+                shape = RoundedCornerShape(18.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) activeInk else VaultColors.SubtleInk,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun PackImportTargetButton(
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .bounceClick(pressedScale = 0.95f, onClick = onClick)
+            .clip(CircleShape)
+            .background(containerColor),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = if (primary) VaultColors.PitchBlack else VaultColors.TextPrimary,
+            fontWeight = FontWeight.Bold,
+            color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -864,6 +916,7 @@ private fun DownloadQueueRow(
     onDismiss: () -> Unit,
     onViewLog: () -> Unit
 ) {
+    val isFailed = task.status == DownloadStatus.FAILED
     val isNsfw = task.category == VaultCategory.NSFW
     val displayTitle = if (isNsfw) "Private item" else task.title.ifBlank { "${task.platform} item" }
     val statusText = when (task.status) {
@@ -878,18 +931,17 @@ private fun DownloadQueueRow(
         DownloadStatus.COMPLETED -> "Saved"
     }
 
-    LiquidGlassSurface(
+    val cardBg = if (isFailed) VaultColors.PopCoral.copy(alpha = 0.16f) else VaultColors.CharcoalCard
+    val borderColor = if (isFailed) VaultColors.PopCoral.copy(alpha = 0.65f) else VaultColors.CharcoalStrokeSubtle
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = task.status == DownloadStatus.FAILED, onClick = onViewLog),
-        shape = RoundedCornerShape(18.dp),
-        fillColor = VaultColors.GlassFillSubtle,
-        borderColor = if (task.status == DownloadStatus.FAILED) {
-            VaultColors.SubtleDanger.copy(alpha = 0.40f)
-        } else {
-            null
-        },
-        blurRadiusPx = 16f
+            .animateContentSize(animationSpec = VaultMotion.contentSizeSpring)
+            .clip(VaultShapes.BentoCard)
+            .background(cardBg)
+            .border(1.dp, borderColor, VaultShapes.BentoCard)
+            .clickable(enabled = isFailed, onClick = onViewLog)
     ) {
         Row(
             modifier = Modifier
@@ -898,49 +950,54 @@ private fun DownloadQueueRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(36.dp),
                 contentAlignment = Alignment.Center
             ) {
                 when (task.status) {
                     DownloadStatus.QUEUED, DownloadStatus.EXTRACTING -> {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp),
-                            strokeWidth = 2.dp,
-                            color = VaultColors.TextPrimary.copy(alpha = 0.75f),
-                            trackColor = Color.White.copy(alpha = 0.1f)
+                            modifier = Modifier.size(30.dp),
+                            strokeWidth = 2.5.dp,
+                            color = VaultColors.PopMarigold,
+                            trackColor = Color.White.copy(alpha = 0.10f)
                         )
                     }
                     DownloadStatus.DOWNLOADING -> {
                         CircularProgressIndicator(
                             progress = { task.progress.coerceIn(0.05f, 1f) },
-                            modifier = Modifier.size(28.dp),
-                            strokeWidth = 2.2.dp,
-                            color = VaultColors.TextPrimary,
+                            modifier = Modifier.size(30.dp),
+                            strokeWidth = 2.6.dp,
+                            color = VaultColors.PopSage,
                             trackColor = Color.White.copy(alpha = 0.12f)
                         )
                     }
                     DownloadStatus.FAILED -> {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
-                                .background(VaultColors.SubtleDanger.copy(alpha = 0.16f), CircleShape),
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(VaultColors.PopCoral),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Article,
                                 contentDescription = "View log",
-                                tint = VaultColors.SubtleDanger,
-                                modifier = Modifier.size(15.dp)
+                                tint = VaultColors.DarkInk,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
                     DownloadStatus.COMPLETED -> Unit
                 }
-                if (task.status != DownloadStatus.FAILED) {
+                if (!isFailed) {
                     Icon(
-                        imageVector = if (isNsfw) Icons.Rounded.Lock else Icons.Rounded.SmartDisplay,
+                        imageVector = when (task.category) {
+                            VaultCategory.NSFW -> Icons.Rounded.Lock
+                            VaultCategory.MUSIC -> Icons.Rounded.MusicNote
+                            VaultCategory.SFW -> Icons.Rounded.SmartDisplay
+                        },
                         contentDescription = null,
-                        tint = VaultColors.TextSecondary,
+                        tint = VaultColors.LightInk,
                         modifier = Modifier.size(12.dp)
                     )
                 }
@@ -952,42 +1009,46 @@ private fun DownloadQueueRow(
                 Text(
                     text = displayTitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = VaultColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    color = VaultColors.LightInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (task.status == DownloadStatus.FAILED) VaultColors.SubtleDanger
-                    else VaultColors.TextSecondary,
+                    color = if (isFailed) VaultColors.PopCoral else VaultColors.MutedInk,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (task.status == DownloadStatus.FAILED) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
+            if (isFailed) {
+                Spacer(modifier = Modifier.width(6.dp))
+                WhiteActionCircleButton(
+                    icon = Icons.Rounded.Refresh,
                     contentDescription = "Retry",
-                    tint = VaultColors.TextPrimary,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clickable(onClick = onRetry)
-                        .padding(6.dp)
+                    size = 32.dp,
+                    iconSize = 17.dp,
+                    onClick = onRetry
                 )
             }
 
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Dismiss",
-                tint = VaultColors.TextTertiary,
+            Spacer(modifier = Modifier.width(4.dp))
+            Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clickable(onClick = onDismiss)
-                    .padding(6.dp)
-            )
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss",
+                    tint = VaultColors.MutedInk,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
         }
     }
 }

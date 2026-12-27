@@ -64,6 +64,7 @@ import com.onlyillegal.reelvault.ui.components.GlassConfirmDialog
 import com.onlyillegal.reelvault.ui.components.LiquidGlassIconButton
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -185,9 +186,10 @@ fun PhotoViewerScreen(
         ModalBottomSheet(
             onDismissRequest = { menuSlide = null },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -257,9 +259,10 @@ fun PhotoViewerScreen(
         ModalBottomSheet(
             onDismissRequest = { infoSlide = null },
             sheetState = infoSheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier

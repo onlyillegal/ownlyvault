@@ -2,6 +2,13 @@ package com.onlyillegal.reelvault.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -101,23 +108,28 @@ import com.onlyillegal.reelvault.data.db.PlaylistItemCrossRef
 import com.onlyillegal.reelvault.data.db.ReelEntity
 import com.onlyillegal.reelvault.data.share.SharePackCodec
 import com.onlyillegal.reelvault.ui.components.AddToPlaylistSheet
+import com.onlyillegal.reelvault.ui.components.BentoScreenTitle
 import com.onlyillegal.reelvault.ui.components.CreateOrRenamePlaylistDialog
 import com.onlyillegal.reelvault.ui.components.FormatUtils
 import com.onlyillegal.reelvault.ui.components.GlassConfirmDialog
-import com.onlyillegal.reelvault.ui.components.LiquidGlassSurface
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
 import com.onlyillegal.reelvault.ui.components.MediaSortOption
 import com.onlyillegal.reelvault.ui.components.RenameAndTagsDialog
 import com.onlyillegal.reelvault.ui.components.SortDropdownChip
 import com.onlyillegal.reelvault.ui.components.TagChipsRow
+import com.onlyillegal.reelvault.ui.components.WhiteActionCircleButton
 import com.onlyillegal.reelvault.ui.components.sortMediaItems
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultMotion
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
+import com.onlyillegal.reelvault.ui.theme.bounceClick
+import com.onlyillegal.reelvault.ui.theme.bounceCombinedClick
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
-private val MusicAccent = Color(0xFF1DB954)
-private val MusicSurfaceCard = Color(0xFF121214)
+private val MusicAccent = VaultColors.PopMarigold
+private val MusicSurfaceCard = VaultColors.CharcoalCard
 
 private enum class MusicFilterPill(val label: String) {
     ALL("All"),
@@ -240,115 +252,131 @@ fun MusicScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Header: Title + Search toggle (or Multi-select header)
+            // Header: Bold uppercase MUSIC + white circular action buttons (or Multi-select header)
             if (selectionMode) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { selectedIds = emptySet() }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Cancel selection",
-                                tint = VaultColors.TextPrimary
-                            )
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        WhiteActionCircleButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Cancel selection",
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            onClick = { selectedIds = emptySet() }
+                        )
                         Text(
-                            text = "${selectedIds.size} selected",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = VaultColors.TextPrimary
+                            text = "${selectedIds.size} SELECTED",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.5.sp
+                            ),
+                            color = VaultColors.LightInk
                         )
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "All",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MusicAccent,
-                            modifier = Modifier.clickable {
-                                selectedIds = filteredTracks.map { it.id }.toSet()
-                            }
-                        )
-                        Text(
-                            text = "None",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = VaultColors.TextSecondary,
-                            modifier = Modifier.clickable { selectedIds = emptySet() }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .bounceClick(pressedScale = 0.94f) {
+                                    selectedIds = filteredTracks.map { it.id }.toSet()
+                                }
+                                .clip(CircleShape)
+                                .background(MusicAccent)
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "All",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = VaultColors.DarkInk
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .bounceClick(pressedScale = 0.94f) { selectedIds = emptySet() }
+                                .clip(CircleShape)
+                                .background(VaultColors.CharcoalCard)
+                                .border(1.dp, config.defaultBorderColor, CircleShape)
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "None",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VaultColors.LightInk
+                            )
+                        }
                     }
                 }
             } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Music",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = VaultColors.TextPrimary
-                        )
-                        Text(
-                            text = if (filteredTracks.size == 1) "1 track" else "${filteredTracks.size} tracks",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VaultColors.TextSecondary
-                        )
-                    }
+                    BentoScreenTitle(
+                        title = "MUSIC",
+                        subtitle = if (filteredTracks.size == 1) "1 track" else "${filteredTracks.size} tracks",
+                        accentColor = MusicAccent,
+                        leadingIcon = Icons.Rounded.MusicNote,
+                        modifier = Modifier.weight(1f)
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SortDropdownChip(
-                            selected = sortOption,
-                            onSelect = { sortOption = it }
-                        )
                         if (filteredTracks.isNotEmpty()) {
-                            IconButton(onClick = { onShufflePlay(filteredTracks) }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Shuffle,
-                                    contentDescription = "Shuffle Play",
-                                    tint = VaultColors.TextPrimary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                            WhiteActionCircleButton(
+                                icon = Icons.Rounded.Shuffle,
+                                contentDescription = "Shuffle Play",
+                                size = 38.dp,
+                                iconSize = 19.dp,
+                                containerColor = MusicAccent,
+                                iconTint = VaultColors.DarkInk,
+                                onClick = { onShufflePlay(filteredTracks) }
+                            )
                         }
-                        IconButton(
+                        WhiteActionCircleButton(
+                            icon = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (searchExpanded) "Close search" else "Search",
+                            size = 38.dp,
+                            iconSize = 19.dp,
                             onClick = {
                                 searchExpanded = !searchExpanded
                                 if (!searchExpanded) searchQuery = ""
                             }
-                        ) {
-                            Icon(
-                                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = if (searchExpanded) "Close search" else "Search",
-                                tint = VaultColors.TextPrimary,
-                                modifier = Modifier.size(23.dp)
-                            )
-                        }
+                        )
                     }
                 }
             }
 
-        // Collapsible Search Bar
-        AnimatedVisibility(visible = searchExpanded) {
+        // Collapsible capsule Search Bar
+        AnimatedVisibility(
+            visible = searchExpanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF141416))
-                    .border(1.dp, config.defaultBorderColor, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .background(VaultColors.CharcoalCard)
+                    .border(1.dp, config.defaultBorderColor, CircleShape)
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -357,7 +385,7 @@ fun MusicScreen(
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = VaultColors.TextSecondary,
+                        tint = VaultColors.MutedInk,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -366,7 +394,7 @@ fun MusicScreen(
                             Text(
                                 text = "Search tracks, platforms, tags…",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = VaultColors.TextTertiary
+                                color = VaultColors.SubtleInk
                             )
                         }
                         BasicTextField(
@@ -374,7 +402,7 @@ fun MusicScreen(
                             onValueChange = { searchQuery = it },
                             singleLine = true,
                             textStyle = TextStyle(
-                                color = VaultColors.TextPrimary,
+                                color = VaultColors.LightInk,
                                 fontSize = 14.sp
                             ),
                             cursorBrush = SolidColor(MusicAccent),
@@ -385,7 +413,7 @@ fun MusicScreen(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Clear search",
-                            tint = VaultColors.TextSecondary,
+                            tint = VaultColors.MutedInk,
                             modifier = Modifier
                                 .size(18.dp)
                                 .clickable { searchQuery = "" }
@@ -401,80 +429,103 @@ fun MusicScreen(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             MusicFilterPill.entries.forEach { pill ->
                 val selected = activePill == pill
+                val targetBg = when {
+                    selected && pill == MusicFilterPill.FAVORITES -> MusicAccent
+                    selected -> VaultColors.PopWhite
+                    else -> VaultColors.CharcoalCard
+                }
+                val bg by animateColorAsState(
+                    targetValue = targetBg,
+                    animationSpec = VaultMotion.colorSpring,
+                    label = "musicPillBg"
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (selected) VaultColors.DarkInk else VaultColors.LightInk,
+                    animationSpec = VaultMotion.colorSpring,
+                    label = "musicPillFg"
+                )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            if (selected) VaultColors.TextPrimary else Color.White.copy(alpha = 0.08f)
-                        )
+                        .bounceClick(pressedScale = 0.94f, haptic = true) { activePill = pill }
+                        .clip(CircleShape)
+                        .background(bg)
                         .border(
                             width = 1.dp,
                             color = if (selected) Color.Transparent else config.defaultBorderColor,
-                            shape = RoundedCornerShape(16.dp)
+                            shape = CircleShape
                         )
-                        .clickable { activePill = pill }
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                        .padding(horizontal = 15.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = pill.label,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) VaultColors.PitchBlack else VaultColors.TextPrimary
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = fg
                     )
                 }
             }
+            SortDropdownChip(
+                selected = sortOption,
+                onSelect = { sortOption = it }
+            )
         }
 
         // Custom playlists row: "+ Playlist" + category-scoped playlist filter pills (long-press to rename/delete)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateContentSize(animationSpec = VaultMotion.contentSizeSpring)
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, config.defaultBorderColor, RoundedCornerShape(14.dp))
-                    .clickable { showCreatePlaylistDialog = true }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .bounceClick(pressedScale = 0.94f) { showCreatePlaylistDialog = true }
+                    .clip(CircleShape)
+                    .background(VaultColors.PopSage)
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "New playlist",
-                    tint = MusicAccent,
+                    tint = VaultColors.DarkInk,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = "Playlist",
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                    color = VaultColors.TextPrimary
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = VaultColors.DarkInk
                 )
             }
             playlists.forEach { playlist ->
                 val isSelected = selectedPlaylistId == playlist.id
+                val plBg by animateColorAsState(
+                    targetValue = if (isSelected) VaultColors.PopIndigo else VaultColors.CharcoalCard,
+                    animationSpec = VaultMotion.colorSpring,
+                    label = "musicPlaylistBg"
+                )
+                val plFg by animateColorAsState(
+                    targetValue = if (isSelected) VaultColors.LightInk else VaultColors.LightInk,
+                    animationSpec = VaultMotion.colorSpring,
+                    label = "musicPlaylistFg"
+                )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            if (isSelected) MusicAccent else Color.White.copy(alpha = 0.07f)
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (isSelected) Color.Transparent else config.defaultBorderColor,
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        .combinedClickable(
+                        .bounceCombinedClick(
+                            pressedScale = 0.94f,
                             onClick = {
                                 selectedPlaylistId = if (isSelected) null else playlist.id
                             },
@@ -483,13 +534,20 @@ fun MusicScreen(
                                 playlistMenuTarget = playlist
                             }
                         )
-                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                        .clip(CircleShape)
+                        .background(plBg)
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) Color.Transparent else config.defaultBorderColor,
+                            shape = CircleShape
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = playlist.name,
                         style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) Color.Black else VaultColors.TextPrimary,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = plFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -550,12 +608,12 @@ fun MusicScreen(
                     .weight(1f),
                 contentPadding = PaddingValues(bottom = bottomContentPadding)
             ) {
-                // Swipeable 3x3 rounded cover-art grid with bottom scrim title overlay + dot indicators
+                // Swipeable 3x3 rounded cover-art grid with bottom scrim title overlay + animated dot indicators
                 item(key = "ytm_cover_grid") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 10.dp),
+                            .padding(top = 6.dp, bottom = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         HorizontalPager(
@@ -569,12 +627,12 @@ fun MusicScreen(
                             val rows = pageTracks.chunked(3)
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 rows.forEachIndexed { rowIdx, rowItems ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         rowItems.forEachIndexed { colIdx, track ->
                                             val globalIdx = baseIndex + rowIdx * 3 + colIdx
@@ -584,18 +642,8 @@ fun MusicScreen(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .aspectRatio(1f)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(MusicSurfaceCard)
-                                                    .border(
-                                                        width = if (isSelected || isCurrent) 2.dp else 0.5.dp,
-                                                        color = when {
-                                                            isSelected -> Color.White
-                                                            isCurrent -> MusicAccent
-                                                            else -> Color.White.copy(alpha = 0.08f)
-                                                        },
-                                                        shape = RoundedCornerShape(10.dp)
-                                                    )
-                                                    .combinedClickable(
+                                                    .bounceCombinedClick(
+                                                        pressedScale = 0.94f,
                                                         onClick = {
                                                             if (selectionMode) {
                                                                 selectedIds = if (isSelected) {
@@ -616,11 +664,22 @@ fun MusicScreen(
                                                             }
                                                         }
                                                     )
+                                                    .clip(VaultShapes.BentoTile)
+                                                    .background(MusicSurfaceCard)
+                                                    .border(
+                                                        width = if (isSelected || isCurrent) 2.dp else 1.dp,
+                                                        color = when {
+                                                            isSelected -> VaultColors.PopWhite
+                                                            isCurrent -> MusicAccent
+                                                            else -> VaultColors.CharcoalStrokeSubtle
+                                                        },
+                                                        shape = VaultShapes.BentoTile
+                                                    )
                                             ) {
                                                 MusicCoverArt(
                                                     thumbPath = track.thumbPath,
                                                     size = null,
-                                                    cornerRadius = 10.dp,
+                                                    cornerRadius = 20.dp,
                                                     fallbackIconSize = 30.dp,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
@@ -628,12 +687,12 @@ fun MusicScreen(
                                                     modifier = Modifier
                                                         .align(Alignment.BottomCenter)
                                                         .fillMaxWidth()
-                                                        .height(48.dp)
+                                                        .height(52.dp)
                                                         .background(
                                                             Brush.verticalGradient(
                                                                 colors = listOf(
                                                                     Color.Transparent,
-                                                                    Color.Black.copy(alpha = 0.84f)
+                                                                    Color.Black.copy(alpha = 0.86f)
                                                                 )
                                                             )
                                                         )
@@ -642,26 +701,26 @@ fun MusicScreen(
                                                     Icon(
                                                         imageVector = Icons.Rounded.CheckCircle,
                                                         contentDescription = "Selected",
-                                                        tint = Color.White,
+                                                        tint = VaultColors.PopWhite,
                                                         modifier = Modifier
                                                             .align(Alignment.TopEnd)
-                                                            .padding(5.dp)
+                                                            .padding(6.dp)
                                                             .size(20.dp)
-                                                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                                                            .background(VaultColors.DarkInk.copy(alpha = 0.72f), CircleShape)
                                                     )
                                                 } else if (isCurrent) {
                                                     Box(
                                                         modifier = Modifier
                                                             .align(Alignment.TopEnd)
-                                                            .padding(5.dp)
-                                                            .size(20.dp)
-                                                            .background(Color.Black.copy(alpha = 0.72f), CircleShape),
+                                                            .padding(6.dp)
+                                                            .size(22.dp)
+                                                            .background(MusicAccent, CircleShape),
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         Icon(
                                                             imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
                                                             contentDescription = null,
-                                                            tint = MusicAccent,
+                                                            tint = VaultColors.DarkInk,
                                                             modifier = Modifier.size(13.dp)
                                                         )
                                                     }
@@ -671,14 +730,14 @@ fun MusicScreen(
                                                     style = MaterialTheme.typography.labelMedium.copy(
                                                         fontSize = 11.sp,
                                                         lineHeight = 13.sp,
-                                                        fontWeight = FontWeight.Medium
+                                                        fontWeight = FontWeight.Bold
                                                     ),
-                                                    color = if (isCurrent) MusicAccent else Color.White,
+                                                    color = if (isCurrent) MusicAccent else VaultColors.LightInk,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier
                                                         .align(Alignment.BottomStart)
-                                                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                                                        .padding(horizontal = 8.dp, vertical = 7.dp)
                                                 )
                                             }
                                         }
@@ -699,9 +758,15 @@ fun MusicScreen(
                                 val dotCount = gridPages.size.coerceAtMost(8)
                                 val activeDot = gridPagerState.currentPage.coerceIn(0, dotCount - 1)
                                 repeat(dotCount) { idx ->
+                                    val dotWidth by animateDpAsState(
+                                        targetValue = if (idx == activeDot) 18.dp else 6.dp,
+                                        animationSpec = VaultMotion.dpSpring,
+                                        label = "musicDotWidth"
+                                    )
                                     Box(
                                         modifier = Modifier
-                                            .size(if (idx == activeDot) 7.dp else 5.dp)
+                                            .height(6.dp)
+                                            .width(dotWidth)
                                             .background(
                                                 if (idx == activeDot) MusicAccent else Color.White.copy(alpha = 0.28f),
                                                 CircleShape
@@ -713,7 +778,7 @@ fun MusicScreen(
                     }
                 }
 
-                // Section header with "Play all" pill
+                // Section header with sunny Marigold "Play all" pill
                 item(key = "ytm_songs_header") {
                     Row(
                         modifier = Modifier
@@ -722,46 +787,50 @@ fun MusicScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             val activePlaylistName = playlists.firstOrNull { it.id == selectedPlaylistId }?.name
                             Text(
                                 text = when {
-                                    activePlaylistName != null -> activePlaylistName
-                                    activePill == MusicFilterPill.ALL -> "Quick picks & songs"
-                                    else -> activePill.label
+                                    activePlaylistName != null -> activePlaylistName.uppercase()
+                                    activePill == MusicFilterPill.ALL -> "QUICK PICKS"
+                                    else -> activePill.label.uppercase()
                                 },
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.6.sp
                                 ),
-                                color = VaultColors.TextPrimary
+                                color = VaultColors.LightInk
                             )
                             Text(
                                 text = if (filteredTracks.size == 1) "1 song" else "${filteredTracks.size} songs",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = VaultColors.TextSecondary
+                                color = VaultColors.MutedInk
                             )
                         }
                         Row(
                             modifier = Modifier
+                                .bounceClick(pressedScale = 0.94f, haptic = true) { onPlayTrack(filteredTracks, 0) }
                                 .clip(CircleShape)
                                 .background(MusicAccent)
-                                .clickable { onPlayTrack(filteredTracks, 0) }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Play all",
-                                tint = Color.Black,
-                                modifier = Modifier.size(17.dp)
+                                tint = VaultColors.DarkInk,
+                                modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Play all",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.Black
+                                text = "PLAY ALL",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.4.sp
+                                ),
+                                color = VaultColors.DarkInk
                             )
                         }
                     }
@@ -798,19 +867,19 @@ fun MusicScreen(
         if (selectionMode) {
             val selectedTracks = tracks.filter { it.id in selectedIds }
             val batchBottomPadding = if (hasMiniPlayer) 156.dp else 94.dp
-            LiquidGlassSurface(
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = batchBottomPadding, start = 16.dp, end = 16.dp)
-                    .fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                fillColor = VaultColors.GlassFillStrong,
-                borderColor = config.specularBorderColor
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(VaultColors.CharcoalDock)
+                    .border(1.dp, config.specularBorderColor, CircleShape)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -849,8 +918,9 @@ fun MusicScreen(
         ModalBottomSheet(
             onDismissRequest = { menuTrack = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk
         ) {
             Column(
                 modifier = Modifier
@@ -952,8 +1022,9 @@ fun MusicScreen(
         ModalBottomSheet(
             onDismissRequest = { infoTrack = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk
         ) {
             val savedDate = remember(track.createdAt) {
                 DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
@@ -1011,8 +1082,9 @@ fun MusicScreen(
         ModalBottomSheet(
             onDismissRequest = { playlistMenuTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk
         ) {
             Column(
                 modifier = Modifier
@@ -1139,21 +1211,35 @@ private fun MusicTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (isSelected) Color.White.copy(alpha = 0.08f) else Color.Transparent)
-            .combinedClickable(
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .bounceCombinedClick(
+                pressedScale = 0.98f,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                when {
+                    isSelected -> VaultColors.CharcoalCard
+                    isCurrent -> VaultColors.CharcoalCard.copy(alpha = 0.72f)
+                    else -> Color.Transparent
+                }
+            )
+            .then(
+                if (isCurrent && !isSelected) {
+                    Modifier.border(1.dp, MusicAccent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                } else Modifier
+            )
+            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box {
             MusicCoverArt(
                 thumbPath = track.thumbPath,
                 size = 52.dp,
-                cornerRadius = 8.dp,
+                cornerRadius = 14.dp,
                 modifier = if (isSelected) {
-                    Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
+                    Modifier.border(2.dp, VaultColors.PopWhite, RoundedCornerShape(14.dp))
                 } else {
                     Modifier
                 }
@@ -1162,11 +1248,11 @@ private fun MusicTrackRow(
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = "Selected",
-                    tint = Color.White,
+                    tint = VaultColors.PopWhite,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .size(18.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                        .background(VaultColors.DarkInk.copy(alpha = 0.75f), CircleShape)
                 )
             }
         }
@@ -1175,8 +1261,8 @@ private fun MusicTrackRow(
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (isCurrent) MusicAccent else VaultColors.TextPrimary,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                color = if (isCurrent) MusicAccent else VaultColors.LightInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1195,7 +1281,7 @@ private fun MusicTrackRow(
                 Text(
                     text = buildTrackSubtitle(track),
                     style = MaterialTheme.typography.bodySmall,
-                    color = VaultColors.TextSecondary,
+                    color = VaultColors.MutedInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1205,7 +1291,7 @@ private fun MusicTrackRow(
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
                 contentDescription = "Track options",
-                tint = VaultColors.TextSecondary,
+                tint = VaultColors.MutedInk,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -1221,8 +1307,8 @@ private fun BatchMusicAction(
 ) {
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .bounceClick(pressedScale = 0.92f, onClick = onClick)
+            .clip(RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1261,28 +1347,27 @@ fun MusicMiniPlayerBar(
         0f
     }
 
-    LiquidGlassSurface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .clickable(onClick = onOpenNowPlaying),
-        shape = RoundedCornerShape(16.dp),
-        fillColor = Color(0xEC161618),
-        borderColor = config.specularBorderColor,
-        specularAlpha = 0.08f
+            .padding(horizontal = 14.dp)
+            .bounceClick(pressedScale = 0.98f, onClick = onOpenNowPlaying)
+            .clip(VaultShapes.BentoCard)
+            .background(VaultColors.CharcoalDock)
+            .border(1.dp, config.specularBorderColor, VaultShapes.BentoCard)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Thin top progress line
+            // Crisp Marigold progress bar along top edge
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp)
-                    .background(Color.White.copy(alpha = 0.12f))
+                    .height(3.dp)
+                    .background(Color.White.copy(alpha = 0.10f))
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progress)
-                        .height(2.dp)
+                        .height(3.dp)
                         .background(MusicAccent)
                 )
             }
@@ -1290,52 +1375,52 @@ fun MusicMiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 MusicCoverArt(
                     thumbPath = track.thumbPath,
-                    size = 42.dp,
-                    cornerRadius = 8.dp
+                    size = 44.dp,
+                    cornerRadius = 12.dp
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = VaultColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        color = VaultColors.LightInk,
                         maxLines = 1,
                         modifier = Modifier.basicMarquee()
                     )
                     Text(
                         text = track.platform,
                         style = MaterialTheme.typography.bodySmall,
-                        color = VaultColors.TextSecondary,
+                        color = MusicAccent,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = VaultColors.TextPrimary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
+                Spacer(modifier = Modifier.width(6.dp))
+                WhiteActionCircleButton(
+                    icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    size = 38.dp,
+                    iconSize = 22.dp,
+                    containerColor = MusicAccent,
+                    iconTint = VaultColors.DarkInk,
+                    onClick = onTogglePlayPause
+                )
                 IconButton(
                     onClick = onSkipNext,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(38.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "Next track",
-                        tint = VaultColors.TextPrimary,
-                        modifier = Modifier.size(26.dp)
+                        tint = VaultColors.LightInk,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -1384,9 +1469,9 @@ fun NowPlayingScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF142419),
-                        Color(0xFF0A0C0B),
-                        VaultColors.PitchBlack
+                        Color(0xFF2B2414),
+                        VaultColors.CharcoalCanvas,
+                        VaultColors.CharcoalDock
                     )
                 )
             )
@@ -1429,50 +1514,50 @@ fun NowPlayingScreen(
                     },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Top bar
+                // Top bar with signature circular white back & queue buttons
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 10.dp),
+                        .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Collapse",
-                            tint = VaultColors.TextPrimary,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
+                    WhiteActionCircleButton(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Collapse",
+                        size = 40.dp,
+                        iconSize = 24.dp,
+                        onClick = onDismiss
+                    )
                     Text(
                         text = "NOW PLAYING",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = VaultColors.TextSecondary,
-                        letterSpacing = 1.4.sp
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.6.sp
+                        ),
+                        color = MusicAccent
                     )
-                    IconButton(onClick = { showQueueSheet = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.QueueMusic,
-                            contentDescription = "Up Next",
-                            tint = VaultColors.TextPrimary,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
+                    WhiteActionCircleButton(
+                        icon = Icons.Rounded.QueueMusic,
+                        contentDescription = "Up Next",
+                        size = 40.dp,
+                        iconSize = 21.dp,
+                        onClick = { showQueueSheet = true }
+                    )
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                // Large centered square cover art
+                // Large centered rounded bento cover art
                 MusicCoverArt(
                     thumbPath = track.thumbPath,
                     size = null,
-                    cornerRadius = 18.dp,
+                    cornerRadius = 28.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
+                        .padding(horizontal = 8.dp)
                         .aspectRatio(1f)
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                        .border(1.dp, VaultColors.CharcoalStroke, VaultShapes.BentoHero)
                 )
 
                 Spacer(modifier = Modifier.weight(1f))
@@ -1484,20 +1569,33 @@ fun NowPlayingScreen(
                 ) {
                     Text(
                         text = track.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = VaultColors.TextPrimary,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.Black
+                        ),
+                        color = VaultColors.LightInk,
                         maxLines = 1,
                         modifier = Modifier.basicMarquee()
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = track.platform,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VaultColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(VaultColors.PopIceBlue)
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = track.platform.uppercase(),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.6.sp
+                            ),
+                            color = VaultColors.DarkInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -1516,9 +1614,9 @@ fun NowPlayingScreen(
                     onSeekTo(targetMs)
                 },
                 colors = SliderDefaults.colors(
-                    thumbColor = VaultColors.TextPrimary,
+                    thumbColor = VaultColors.PopWhite,
                     activeTrackColor = MusicAccent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.18f)
+                    inactiveTrackColor = Color.White.copy(alpha = 0.16f)
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1531,12 +1629,12 @@ fun NowPlayingScreen(
                 Text(
                     text = FormatUtils.formatDuration(displayedPositionMs),
                     style = MaterialTheme.typography.labelMedium,
-                    color = VaultColors.TextSecondary
+                    color = VaultColors.MutedInk
                 )
                 Text(
                     text = FormatUtils.formatDuration(if (durationMs > 0L) durationMs else track.durationMs),
                     style = MaterialTheme.typography.labelMedium,
-                    color = VaultColors.TextSecondary
+                    color = VaultColors.MutedInk
                 )
             }
 
@@ -1552,7 +1650,7 @@ fun NowPlayingScreen(
                     Icon(
                         imageVector = Icons.Rounded.Shuffle,
                         contentDescription = "Shuffle",
-                        tint = if (shuffleEnabled) MusicAccent else VaultColors.TextSecondary,
+                        tint = if (shuffleEnabled) MusicAccent else VaultColors.MutedInk,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1564,24 +1662,24 @@ fun NowPlayingScreen(
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = "Previous",
-                        tint = VaultColors.TextPrimary,
+                        tint = VaultColors.LightInk,
                         modifier = Modifier.size(36.dp)
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(68.dp)
+                        .size(72.dp)
+                        .bounceClick(pressedScale = 0.92f, haptic = true, onClick = onTogglePlayPause)
                         .clip(CircleShape)
-                        .background(VaultColors.TextPrimary)
-                        .clickable(onClick = onTogglePlayPause),
+                        .background(MusicAccent),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = VaultColors.PitchBlack,
-                        modifier = Modifier.size(38.dp)
+                        tint = VaultColors.DarkInk,
+                        modifier = Modifier.size(40.dp)
                     )
                 }
 
@@ -1592,7 +1690,7 @@ fun NowPlayingScreen(
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "Next",
-                        tint = VaultColors.TextPrimary,
+                        tint = VaultColors.LightInk,
                         modifier = Modifier.size(36.dp)
                     )
                 }
@@ -1610,7 +1708,7 @@ fun NowPlayingScreen(
                             Player.REPEAT_MODE_ONE -> "Repeat One"
                             else -> "Repeat Off"
                         },
-                        tint = if (isRepeatActive) MusicAccent else VaultColors.TextSecondary,
+                        tint = if (isRepeatActive) MusicAccent else VaultColors.MutedInk,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1625,8 +1723,9 @@ fun NowPlayingScreen(
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk
         ) {
             Column(
                 modifier = Modifier

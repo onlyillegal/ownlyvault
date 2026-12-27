@@ -110,6 +110,8 @@ import com.onlyillegal.reelvault.ui.components.RenameAndTagsDialog
 import com.onlyillegal.reelvault.ui.components.TagChipsRow
 import com.onlyillegal.reelvault.ui.player.PooledReelPlayer
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
+import com.onlyillegal.reelvault.ui.theme.bounceClick
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -1071,9 +1073,10 @@ fun VideoWatchScreen(
         ModalBottomSheet(
             onDismissRequest = { showSpeedSheet = false },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -1131,9 +1134,10 @@ fun VideoWatchScreen(
         ModalBottomSheet(
             onDismissRequest = { showMenuSheet = false },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -1211,9 +1215,10 @@ fun VideoWatchScreen(
         ModalBottomSheet(
             onDismissRequest = { showInfoSheet = false },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -1299,16 +1304,20 @@ private fun UpNextVideoRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.Top
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .bounceClick(pressedScale = 0.98f, onClick = onClick)
+            .clip(RoundedCornerShape(18.dp))
+            .background(VaultColors.CharcoalCard)
+            .border(1.dp, VaultColors.CharcoalStrokeSubtle, RoundedCornerShape(18.dp))
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .width(142.dp)
+                .width(136.dp)
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF0E0E10))
+                .clip(RoundedCornerShape(12.dp))
+                .background(VaultColors.CharcoalDock)
         ) {
             if (previewPath.isNotEmpty() && File(previewPath).exists()) {
                 AsyncImage(
@@ -1323,13 +1332,17 @@ private fun UpNextVideoRow(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(5.dp)
-                        .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .clip(CircleShape)
+                        .background(VaultColors.CharcoalDock.copy(alpha = 0.88f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = FormatUtils.formatDuration(reel.durationMs),
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                        color = Color.White
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = VaultColors.LightInk
                     )
                 }
             }
@@ -1338,8 +1351,8 @@ private fun UpNextVideoRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = reel.title.ifBlank { "Untitled video" },
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = VaultColors.TextPrimary,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                color = VaultColors.LightInk,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1347,7 +1360,7 @@ private fun UpNextVideoRow(
             Text(
                 text = "${reel.platform} · $dateStr",
                 style = MaterialTheme.typography.bodySmall,
-                color = VaultColors.TextSecondary,
+                color = VaultColors.MutedInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1359,27 +1372,42 @@ private fun UpNextVideoRow(
 private fun WatchActionButton(
     icon: ImageVector,
     label: String,
-    tint: Color = VaultColors.TextPrimary,
+    tint: Color = VaultColors.LightInk,
     onClick: () -> Unit
 ) {
+    val isDanger = tint == VaultColors.SubtleDanger || tint == VaultColors.PopCoral
+    val circleBg = if (isDanger) VaultColors.PopCoral else VaultColors.CharcoalCard
+    val iconInk = if (isDanger) VaultColors.DarkInk else tint
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .bounceClick(pressedScale = 0.92f, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(circleBg)
+                .border(
+                    width = 1.dp,
+                    color = if (isDanger) Color.Transparent else VaultColors.CharcoalStrokeSubtle,
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconInk,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-            color = tint
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+            color = if (isDanger) VaultColors.PopCoral else VaultColors.MutedInk
         )
     }
 }

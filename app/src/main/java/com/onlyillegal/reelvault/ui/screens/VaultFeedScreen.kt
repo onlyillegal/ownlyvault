@@ -98,10 +98,10 @@ import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.ui.components.FormatUtils
 import com.onlyillegal.reelvault.ui.components.GlassConfirmDialog
 import com.onlyillegal.reelvault.ui.components.LiquidGlassIconButton
-import com.onlyillegal.reelvault.ui.components.LiquidGlassSurface
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
 import com.onlyillegal.reelvault.ui.player.PooledReelPlayer
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -669,25 +669,25 @@ fun VaultFeedScreen(
                 .statusBarsPadding()
                 .padding(top = 14.dp)
         ) {
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(16.dp),
-                fillColor = VaultColors.GlassFillStrong
+            Box(
+                modifier = Modifier
+                    .background(VaultColors.PopMarigold, CircleShape)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.FastForward,
                         contentDescription = null,
-                        tint = VaultColors.TextPrimary,
+                        tint = VaultColors.DarkInk,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "2×",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = VaultColors.TextPrimary
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = VaultColors.DarkInk
                     )
                 }
             }
@@ -831,9 +831,10 @@ fun VaultFeedScreen(
         ModalBottomSheet(
             onDismissRequest = { menuReel = null },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -892,24 +893,24 @@ fun VaultFeedScreen(
                             text = "Auto-Scroll",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
-                            color = VaultColors.TextPrimary
+                            color = VaultColors.LightInk
                         )
                         Text(
                             text = if (autoNext) "Advances automatically when finished"
                             else "Looping / staying on current item",
                             style = MaterialTheme.typography.bodySmall,
-                            color = VaultColors.TextSecondary
+                            color = VaultColors.MutedInk
                         )
                     }
                     Switch(
                         checked = autoNext,
                         onCheckedChange = { onToggleAutoNext() },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = VaultColors.PitchBlack,
-                            checkedTrackColor = VaultColors.TextPrimary,
-                            uncheckedThumbColor = VaultColors.TextSecondary,
-                            uncheckedTrackColor = Color(0xFF2C2C2E),
-                            uncheckedBorderColor = Color.Transparent
+                            checkedThumbColor = VaultColors.DarkInk,
+                            checkedTrackColor = VaultColors.PopSage,
+                            uncheckedThumbColor = VaultColors.MutedInk,
+                            uncheckedTrackColor = VaultColors.CharcoalDock,
+                            uncheckedBorderColor = VaultColors.CharcoalStrokeSubtle
                         )
                     )
                 }
@@ -917,7 +918,7 @@ fun VaultFeedScreen(
                 FeedSheetItem(
                     icon = Icons.Rounded.DeleteOutline,
                     label = if (reel.isCarousel) "Delete Carousel" else "Delete",
-                    tint = VaultColors.SubtleDanger,
+                    tint = VaultColors.PopCoral,
                     onClick = {
                         menuReel = null
                         deleteConfirmReel = reel
@@ -941,9 +942,10 @@ fun VaultFeedScreen(
         ModalBottomSheet(
             onDismissRequest = { infoReel = null },
             sheetState = infoSheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier

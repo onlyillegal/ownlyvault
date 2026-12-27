@@ -17,10 +17,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -45,7 +48,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -70,7 +75,6 @@ import com.onlyillegal.reelvault.ui.components.FormatUtils
 import com.onlyillegal.reelvault.ui.components.GlassConfig
 import com.onlyillegal.reelvault.ui.components.GlassConfirmDialog
 import com.onlyillegal.reelvault.ui.components.LiquidGlassDock
-import com.onlyillegal.reelvault.ui.components.LiquidGlassSurface
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
 import com.onlyillegal.reelvault.ui.components.NsfwConfirmDialog
 import com.onlyillegal.reelvault.ui.components.VaultTab
@@ -91,6 +95,7 @@ import com.onlyillegal.reelvault.ui.screens.circularStartPage
 import com.onlyillegal.reelvault.ui.screens.circularVirtualPageCount
 import com.onlyillegal.reelvault.ui.theme.ReelVaultTheme
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultMotion
 import com.onlyillegal.reelvault.worker.DownloadWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -755,7 +760,7 @@ class MainActivity : FragmentActivity() {
                     settings.highContrastBorders
                 ) {
                     GlassConfig(
-                        canvasColor = if (settings.pureBlackAmoled) VaultColors.PitchBlack else Color(0xFF0A0A0C),
+                        canvasColor = if (settings.pureBlackAmoled) VaultColors.PitchBlack else VaultColors.CharcoalCanvas,
                         blurRadiusPx = settings.glassBlurRadius,
                         dockOpacity = settings.dockOpacity,
                         dockWidthPercent = settings.dockWidthPercent,
@@ -769,7 +774,15 @@ class MainActivity : FragmentActivity() {
                             .fillMaxSize()
                             .background(glassConfig.canvasColor)
                     ) {
-                        when (activeTab) {
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = {
+                                VaultMotion.tabTransition(forward = targetState.ordinal >= initialState.ordinal)
+                            },
+                            label = "vaultTabTransition",
+                            modifier = Modifier.fillMaxSize()
+                        ) { currentTab ->
+                        when (currentTab) {
                             VaultTab.ADD -> {
                                 AddScreen(
                                     tasks = downloadTasks,
@@ -1298,6 +1311,7 @@ class MainActivity : FragmentActivity() {
                                 )
                             }
                         }
+                        }
 
                         // Render browser BEFORE dock/mini-player so the 5-tab dock floats on top in chromeless YouTube mode
                         if (showInAppBrowser) {
@@ -1460,16 +1474,17 @@ class MainActivity : FragmentActivity() {
                                 .navigationBarsPadding()
                                 .padding(bottom = toastBottomPadding)
                         ) {
-                            LiquidGlassSurface(
-                                shape = RoundedCornerShape(20.dp),
-                                fillColor = VaultColors.GlassFillStrong,
-                                borderColor = glassConfig.specularBorderColor
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(VaultColors.PopWhite)
+                                    .border(1.dp, VaultColors.DarkInk.copy(alpha = 0.08f), CircleShape)
                             ) {
                                 Text(
                                     text = toastMessage.orEmpty(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = VaultColors.TextPrimary,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = VaultColors.DarkInk,
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                                 )
                             }
                         }

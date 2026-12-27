@@ -1,11 +1,14 @@
 package com.onlyillegal.reelvault.ui.screens
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -32,6 +36,8 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
@@ -64,13 +70,18 @@ import androidx.compose.ui.window.DialogProperties
 import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.data.prefs.VaultSettings
 import com.onlyillegal.reelvault.data.storage.StorageUsage
+import com.onlyillegal.reelvault.ui.components.BentoArrowBadge
+import com.onlyillegal.reelvault.ui.components.BentoScreenTitle
 import com.onlyillegal.reelvault.ui.components.FormatUtils
 import com.onlyillegal.reelvault.ui.components.GlassConfirmDialog
-import com.onlyillegal.reelvault.ui.components.LiquidGlassSurface
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultMotion
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
+import com.onlyillegal.reelvault.ui.theme.bounceClick
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: VaultSettings,
@@ -127,446 +138,595 @@ fun SettingsScreen(
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = 14.dp,
-                bottom = 112.dp
+                top = 12.dp,
+                bottom = 114.dp
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = VaultColors.TextPrimary,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                BentoScreenTitle(
+                    title = "SETTINGS",
+                    subtitle = "Storage, backup, sessions & controls",
+                    accentColor = VaultColors.PopSage,
+                    leadingIcon = Icons.Rounded.Settings,
+                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
                 )
             }
 
-            // 1. EXTRACTOR & COOKIES
-            item { SectionLabel("EXTRACTOR & SESSIONS") }
+            // 1. STORAGE BREAKDOWN HERO BENTO CARD (Periwinkle #6B73FF + Sage #C8D9CE pills)
             item {
-                LiquidGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    fillColor = VaultColors.GlassFillSubtle,
-                    blurRadiusPx = 0f
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoHero)
+                        .background(VaultColors.PopIndigo)
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        ActionRow(
-                            icon = Icons.Rounded.SystemUpdateAlt,
-                            title = "Update Extractor (yt-dlp Nightly)",
-                            subtitle = extractorStatus ?: "Version: ${settings.ytDlpVersion}",
-                            loading = isUpdatingExtractor,
-                            enabled = !isUpdatingExtractor,
-                            onClick = onUpdateExtractor
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ActionRow(
-                            icon = Icons.Rounded.RestartAlt,
-                            title = "Reset Binaries & Re-fetch Nightly",
-                            subtitle = "Clears stale extracted yt-dlp binary & forces update",
-                            enabled = !isUpdatingExtractor,
-                            onClick = onResetBinariesAndUpdate
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ActionRow(
-                            icon = Icons.Rounded.Cookie,
-                            title = "WebView Login & Cookie Exporter",
-                            subtitle = if (hasCookies) "Active cookies.txt saved privately"
-                            else "Sign in to Instagram / Reddit / YouTube",
-                            trailingLabel = if (hasCookies) "Clear" else null,
-                            trailingColor = VaultColors.SubtleDanger,
-                            onTrailingClick = onClearCookies,
-                            onClick = onOpenCookieLogin
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ActionRow(
-                            icon = Icons.Rounded.SaveAlt,
-                            title = "Paste Netscape cookies.txt",
-                            subtitle = "Import cookies exported from desktop browser",
-                            onClick = { showPasteCookiesDialog = true }
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Saved Cookies",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = VaultColors.TextSecondary
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = if (savedCookieDomains.isEmpty()) "None"
-                                else savedCookieDomains.joinToString(" · ") { "$it ✓" },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (savedCookieDomains.isEmpty()) VaultColors.TextTertiary else VaultColors.TextPrimary
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. SECURITY
-            item { SectionLabel("SECURITY & PRIVACY") }
-            item {
-                LiquidGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    fillColor = VaultColors.GlassFillSubtle,
-                    blurRadiusPx = 0f
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        ToggleRow(
-                            icon = Icons.Rounded.Fingerprint,
-                            title = "Fingerprint / Device Lock",
-                            subtitle = "Required after confirmation prompt on locked tab",
-                            checked = settings.biometricEnabled,
-                            onCheckedChange = onSetBiometricEnabled
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ToggleRow(
-                            icon = Icons.Rounded.Security,
-                            title = "Auto-Lock on Background",
-                            subtitle = "Lock private section immediately on ON_STOP",
-                            checked = settings.autoLockOnStop,
-                            onCheckedChange = onSetAutoLockOnStop
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ToggleRow(
-                            title = "Always Mask Screenshots",
-                            subtitle = "Apply FLAG_SECURE on SFW and Add tabs too",
-                            checked = settings.alwaysSecureWindow,
-                            onCheckedChange = onSetAlwaysSecureWindow
-                        )
-                    }
-                }
-            }
-
-            // 3. DISPLAY & LIQUID GLASS
-            item { SectionLabel("AMOLED & LIQUID GLASS") }
-            item {
-                LiquidGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    fillColor = VaultColors.GlassFillSubtle,
-                    blurRadiusPx = 0f
-                ) {
-                    Column(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        ToggleRow(
-                            title = "Pure Pitch-Black AMOLED",
-                            subtitle = if (settings.pureBlackAmoled) "#000000 true black" else "#0A0A0C soft graphite",
-                            checked = settings.pureBlackAmoled,
-                            onCheckedChange = onSetPureBlackAmoled
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ToggleRow(
-                            title = "High-Contrast Glass Borders",
-                            subtitle = "Crisper hairline rims around translucent surfaces",
-                            checked = settings.highContrastBorders,
-                            onCheckedChange = onSetHighContrastBorders
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        SliderRow(
-                            title = "Glass Blur Radius",
-                            valueLabel = "${settings.glassBlurRadius.roundToInt()} px",
-                            value = settings.glassBlurRadius,
-                            valueRange = 0f..40f,
-                            onValueChange = onSetGlassBlurRadius
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        SliderRow(
-                            title = "Dock Opacity",
-                            valueLabel = "${(settings.dockOpacity * 100).roundToInt()}%",
-                            value = settings.dockOpacity,
-                            valueRange = 0.45f..0.96f,
-                            onValueChange = onSetDockOpacity
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        PresetRow(
-                            title = "Dock Width",
-                            options = listOf(72 to "72%", 80 to "80%", 90 to "90%"),
-                            selected = settings.dockWidthPercent,
-                            onSelect = onSetDockWidthPercent
-                        )
-                    }
-                }
-            }
-
-            // 4. NAVIGATION & GRID
-            item { SectionLabel("NAVIGATION & GRID") }
-            item {
-                LiquidGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    fillColor = VaultColors.GlassFillSubtle,
-                    blurRadiusPx = 0f
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        PresetRow(
-                            title = "Default Launch Tab",
-                            options = listOf("SFW" to "Main Vault", "ADD" to "Add (+)"),
-                            selected = settings.defaultLaunchTab,
-                            onSelect = onSetDefaultLaunchTab
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        PresetRow(
-                            title = "Grid Columns",
-                            options = listOf(2 to "2", 3 to "3", 4 to "4"),
-                            selected = settings.gridColumns,
-                            onSelect = onSetGridColumns
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ToggleRow(
-                            title = "Show Media Badges",
-                            subtitle = "Display ▶ duration, IMG, and carousel slide count",
-                            checked = settings.showGridBadges,
-                            onCheckedChange = onSetShowGridBadges
-                        )
-                    }
-                }
-            }
-
-            // 5. PLAYBACK & GESTURES
-            item { SectionLabel("PLAYBACK & GESTURES") }
-            item {
-                LiquidGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    fillColor = VaultColors.GlassFillSubtle,
-                    blurRadiusPx = 0f
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        ToggleRow(
-                            icon = Icons.Rounded.Tune,
-                            title = "Auto-Scroll",
-                            subtitle = if (settings.autoNext) "Advances to next video when finished" else "Loops current video",
-                            checked = settings.autoNext,
-                            onCheckedChange = onSetAutoNext
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ToggleRow(
-                            title = "Start Muted",
-                            subtitle = "Mute audio when opening the video viewer",
-                            checked = settings.startMuted,
-                            onCheckedChange = onSetStartMuted
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ToggleRow(
-                            title = "Pinch-to-Zoom",
-                            subtitle = "Zoom videos & photos manually beyond Fit",
-                            checked = settings.pinchToZoomEnabled,
-                            onCheckedChange = onSetPinchToZoom
-                        )
-                    }
-                }
-            }
-
-            // 6. STORAGE & EXPORT
-            item { SectionLabel("STORAGE & EXPORT") }
-            item {
-                LiquidGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    fillColor = VaultColors.GlassFillSubtle,
-                    blurRadiusPx = 0f
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "Total Vault Storage",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = storageUsage?.let { FormatUtils.formatBytes(it.totalBytes) } ?: "—",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = VaultColors.TextPrimary
-                            )
-                        }
-                        if (storageUsage != null) {
-                            StorageStatRow(
-                                label = "Vault (${storageUsage.sfwVideoCount} videos, ${storageUsage.sfwPhotoCount} photos)",
-                                value = FormatUtils.formatBytes(storageUsage.sfwBytes)
-                            )
-                            StorageStatRow(
-                                label = "Private (${storageUsage.nsfwVideoCount} videos, ${storageUsage.nsfwPhotoCount} photos)",
-                                value = FormatUtils.formatBytes(storageUsage.nsfwBytes)
-                            )
-                            StorageStatRow(
-                                label = "Music (${storageUsage.musicTrackCount} tracks)",
-                                value = FormatUtils.formatBytes(storageUsage.musicBytes)
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.20f)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "Temp cache: ${FormatUtils.formatBytes(storageUsage.tempBytes)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = VaultColors.TextSecondary
+                                Icon(
+                                    imageVector = Icons.Rounded.Storage,
+                                    contentDescription = null,
+                                    tint = VaultColors.LightInk,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable(onClick = onClearTemp)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteSweep,
-                                        contentDescription = null,
-                                        tint = VaultColors.TextPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Clean",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = VaultColors.TextPrimary
-                                    )
-                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "STORAGE BREAKDOWN",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 0.8.sp
+                                    ),
+                                    color = Color.White.copy(alpha = 0.84f)
+                                )
+                                Text(
+                                    text = storageUsage?.let { FormatUtils.formatBytes(it.totalBytes) } ?: "—",
+                                    style = MaterialTheme.typography.headlineLarge.copy(
+                                        fontSize = 26.sp,
+                                        fontWeight = FontWeight.Black
+                                    ),
+                                    color = VaultColors.LightInk
+                                )
                             }
                         }
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        Row(
+
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { confirmCleanOrphans = true }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .bounceClick(pressedScale = 0.94f, haptic = true) { confirmCleanOrphans = true }
+                                .clip(CircleShape)
+                                .background(VaultColors.PopWhite)
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.CleaningServices,
                                     contentDescription = null,
-                                    tint = VaultColors.TextPrimary,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = VaultColors.DarkInk,
+                                    modifier = Modifier.size(15.dp)
                                 )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = "Clean up orphaned files",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = VaultColors.TextPrimary
-                                    )
-                                    Text(
-                                        text = "Delete unreferenced files & missing DB rows",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = VaultColors.TextSecondary
-                                    )
+                                Text(
+                                    text = "Clean up",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = VaultColors.DarkInk
+                                )
+                            }
+                        }
+                    }
+
+                    // Pill metrics for Vault, Private, Music, and Total
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StorageMetricPill(
+                            label = "VAULT",
+                            value = storageUsage?.let { FormatUtils.formatBytes(it.sfwBytes) } ?: "—",
+                            meta = storageUsage?.let { "${it.sfwVideoCount}v · ${it.sfwPhotoCount}p" } ?: "",
+                            containerColor = VaultColors.PopSage,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StorageMetricPill(
+                            label = "PRIVATE",
+                            value = storageUsage?.let { FormatUtils.formatBytes(it.nsfwBytes) } ?: "—",
+                            meta = storageUsage?.let { "${it.nsfwVideoCount}v · ${it.nsfwPhotoCount}p" } ?: "",
+                            containerColor = VaultColors.PopSage,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StorageMetricPill(
+                            label = "MUSIC",
+                            value = storageUsage?.let { FormatUtils.formatBytes(it.musicBytes) } ?: "—",
+                            meta = storageUsage?.let { "${it.musicTrackCount} tracks" } ?: "",
+                            containerColor = VaultColors.PopSage,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StorageMetricPill(
+                            label = "TOTAL",
+                            value = storageUsage?.let { FormatUtils.formatBytes(it.totalBytes) } ?: "—",
+                            meta = "Temp: ${storageUsage?.let { FormatUtils.formatBytes(it.tempBytes) } ?: "—"}",
+                            containerColor = VaultColors.PopWhite,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Exports save untouched to Movies/ReelVault & Pictures/ReelVault.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = Color.White.copy(alpha = 0.80f),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .bounceClick(pressedScale = 0.94f, onClick = onClearTemp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.18f))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = null,
+                                tint = VaultColors.LightInk,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Temp",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = VaultColors.LightInk
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. BACKUP & RESTORE BENTO CARD (Marigold #F9C952)
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoCard)
+                        .background(VaultColors.PopMarigold)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "BACKUP & RESTORE",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.6.sp
+                                ),
+                                color = VaultColors.DarkInk
+                            )
+                            Text(
+                                text = "RVB1 code (incl. cookies) + JSON export",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VaultColors.DarkInkMuted
+                            )
+                        }
+                        BentoArrowBadge(
+                            size = 34.dp,
+                            containerColor = VaultColors.PopWhite,
+                            iconTint = VaultColors.DarkInk
+                        )
+                    }
+                    ActionRow(
+                        icon = Icons.Rounded.Upload,
+                        title = "Export Backup (JSON)",
+                        subtitle = "Links, titles, tags, favorites & playlists (no cookies)",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = onExportBackup
+                    )
+                    HorizontalDivider(color = VaultColors.DarkInk.copy(alpha = 0.14f))
+                    ActionRow(
+                        icon = Icons.Rounded.Download,
+                        title = "Import Backup (JSON)",
+                        subtitle = "Merge playlists, tags & queue missing links",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = onImportBackup
+                    )
+                    HorizontalDivider(color = VaultColors.DarkInk.copy(alpha = 0.14f))
+                    ActionRow(
+                        icon = Icons.Rounded.ContentCopy,
+                        title = "Copy Full Backup Code",
+                        subtitle = "RVB1 code incl. saved cookies — store privately",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = onCopyFullBackupCode
+                    )
+                    HorizontalDivider(color = VaultColors.DarkInk.copy(alpha = 0.14f))
+                    ActionRow(
+                        icon = Icons.Rounded.ContentPaste,
+                        title = "Restore from Backup Code",
+                        subtitle = "Paste RVB1:... to restore cookies, playlists & links",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = { showRestoreCodeDialog = true }
+                    )
+                }
+            }
+
+            // 3. COOKIES & ACCOUNT BENTO CARD (Ice Blue #BFE3F7)
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoCard)
+                        .background(VaultColors.PopIceBlue)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "COOKIES & ACCOUNT",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.6.sp
+                                ),
+                                color = VaultColors.DarkInk
+                            )
+                            Text(
+                                text = if (hasCookies) "Active session cookies stored privately"
+                                else "Optional sign-in for private/age-gated links",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VaultColors.DarkInkMuted
+                            )
+                        }
+                        if (hasCookies) {
+                            Box(
+                                modifier = Modifier
+                                    .bounceClick(pressedScale = 0.94f, onClick = onClearCookies)
+                                    .clip(CircleShape)
+                                    .background(VaultColors.PopCoral)
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = VaultColors.DarkInk
+                                )
+                            }
+                        }
+                    }
+                    ActionRow(
+                        icon = Icons.Rounded.Cookie,
+                        title = "WebView Login & Cookie Exporter",
+                        subtitle = "Sign in to Instagram / Reddit / YouTube",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = onOpenCookieLogin
+                    )
+                    HorizontalDivider(color = VaultColors.DarkInk.copy(alpha = 0.14f))
+                    ActionRow(
+                        icon = Icons.Rounded.SaveAlt,
+                        title = "Paste Netscape cookies.txt",
+                        subtitle = "Import cookies exported from desktop browser",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = { showPasteCookiesDialog = true }
+                    )
+                    HorizontalDivider(color = VaultColors.DarkInk.copy(alpha = 0.14f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Saved Domains",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = VaultColors.DarkInk
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        if (savedCookieDomains.isEmpty()) {
+                            Text(
+                                text = "None",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VaultColors.DarkInkMuted
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                savedCookieDomains.forEach { domain ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(VaultColors.PopWhite)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = "$domain ✓",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = VaultColors.DarkInk
+                                        )
+                                    }
                                 }
                             }
                         }
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        Text(
-                            text = "Original untouched exports save to Movies/ReelVault & Pictures/ReelVault.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VaultColors.TextTertiary
-                        )
                     }
                 }
             }
-            // 6b. LOCAL BACKUP & RESTORE (SAF JSON — no cookies exported)
-            item { SectionLabel("BACKUP & RESTORE") }
+
+            // 4. EXTRACTOR ENGINE (Charcoal Card)
+            item { SectionLabel("EXTRACTOR ENGINE") }
             item {
-                LiquidGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    fillColor = VaultColors.GlassFillSubtle,
-                    blurRadiusPx = 0f
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoCard)
+                        .background(VaultColors.CharcoalCard)
+                        .border(1.dp, config.defaultBorderColor, VaultShapes.BentoCard)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        ActionRow(
-                            icon = Icons.Rounded.Upload,
-                            title = "Export Backup (JSON)",
-                            subtitle = "Save links, titles, tags, favorites & playlists (no cookies)",
-                            onClick = onExportBackup
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ActionRow(
-                            icon = Icons.Rounded.Download,
-                            title = "Import Backup (JSON)",
-                            subtitle = "Merge playlists, tags & optionally queue missing links",
-                            onClick = onImportBackup
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ActionRow(
-                            icon = Icons.Rounded.ContentCopy,
-                            title = "Copy Full Backup Code",
-                            subtitle = "RVB1 code incl. saved cookies — store privately",
-                            onClick = onCopyFullBackupCode
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ActionRow(
-                            icon = Icons.Rounded.ContentPaste,
-                            title = "Restore from Backup Code",
-                            subtitle = "Paste RVB1:... to restore cookies, playlists & links",
-                            onClick = { showRestoreCodeDialog = true }
-                        )
-                    }
+                    ActionRow(
+                        icon = Icons.Rounded.SystemUpdateAlt,
+                        title = "Update Extractor (yt-dlp Nightly)",
+                        subtitle = extractorStatus ?: "Version: ${settings.ytDlpVersion}",
+                        loading = isUpdatingExtractor,
+                        enabled = !isUpdatingExtractor,
+                        onClick = onUpdateExtractor
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    ActionRow(
+                        icon = Icons.Rounded.RestartAlt,
+                        title = "Reset Binaries & Re-fetch Nightly",
+                        subtitle = "Clears stale extracted yt-dlp binary & forces update",
+                        enabled = !isUpdatingExtractor,
+                        onClick = onResetBinariesAndUpdate
+                    )
                 }
             }
-            // 7. CATEGORY WIPE CONTROLS (NO "Nuke All" button)
-            item { SectionLabel("DATA MANAGEMENT") }
+
+            // 5. SECURITY
+            item { SectionLabel("SECURITY & PRIVACY") }
             item {
-                LiquidGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    fillColor = VaultColors.GlassFillSubtle,
-                    blurRadiusPx = 0f
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoCard)
+                        .background(VaultColors.CharcoalCard)
+                        .border(1.dp, config.defaultBorderColor, VaultShapes.BentoCard)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        ActionRow(
-                            icon = Icons.Rounded.DeleteForever,
-                            title = "Nuke Public",
-                            subtitle = "Delete all public videos, photos & carousels",
-                            tint = VaultColors.SubtleDanger,
-                            onClick = { confirmNukeCategory = VaultCategory.SFW }
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ActionRow(
-                            icon = Icons.Rounded.Fingerprint,
-                            title = "Nuke Private",
-                            subtitle = "Requires unlock • Delete all private items",
-                            tint = VaultColors.SubtleDanger,
-                            onClick = {
-                                onVerifyNukePrivate {
-                                    confirmNukeCategory = VaultCategory.NSFW
-                                }
+                    ToggleRow(
+                        icon = Icons.Rounded.Fingerprint,
+                        title = "Fingerprint / Device Lock",
+                        subtitle = "Required after confirmation prompt on locked tab",
+                        checked = settings.biometricEnabled,
+                        onCheckedChange = onSetBiometricEnabled
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    ToggleRow(
+                        icon = Icons.Rounded.Security,
+                        title = "Auto-Lock on Background",
+                        subtitle = "Lock private section immediately on ON_STOP",
+                        checked = settings.autoLockOnStop,
+                        onCheckedChange = onSetAutoLockOnStop
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    ToggleRow(
+                        title = "Always Mask Screenshots",
+                        subtitle = "Apply FLAG_SECURE on SFW and Add tabs too",
+                        checked = settings.alwaysSecureWindow,
+                        onCheckedChange = onSetAlwaysSecureWindow
+                    )
+                }
+            }
+
+            // 6. DISPLAY & DOCK
+            item { SectionLabel("DISPLAY & DOCK") }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoCard)
+                        .background(VaultColors.CharcoalCard)
+                        .border(1.dp, config.defaultBorderColor, VaultShapes.BentoCard)
+                ) {
+                    ToggleRow(
+                        title = "Pure Pitch-Black AMOLED",
+                        subtitle = if (settings.pureBlackAmoled) "#000000 true black canvas" else "#1A1A1A matte warm charcoal",
+                        checked = settings.pureBlackAmoled,
+                        onCheckedChange = onSetPureBlackAmoled
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    ToggleRow(
+                        title = "High-Contrast Borders",
+                        subtitle = "Crisper hairline rims around cards & dock",
+                        checked = settings.highContrastBorders,
+                        onCheckedChange = onSetHighContrastBorders
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    SliderRow(
+                        title = "Glass Blur Radius",
+                        valueLabel = "${settings.glassBlurRadius.roundToInt()} px",
+                        value = settings.glassBlurRadius,
+                        valueRange = 0f..40f,
+                        onValueChange = onSetGlassBlurRadius
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    SliderRow(
+                        title = "Dock Opacity",
+                        valueLabel = "${(settings.dockOpacity * 100).roundToInt()}%",
+                        value = settings.dockOpacity,
+                        valueRange = 0.45f..0.96f,
+                        onValueChange = onSetDockOpacity
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    PresetRow(
+                        title = "Dock Width",
+                        options = listOf(72 to "72%", 80 to "80%", 90 to "90%"),
+                        selected = settings.dockWidthPercent,
+                        onSelect = onSetDockWidthPercent
+                    )
+                }
+            }
+
+            // 7. NAVIGATION & GRID
+            item { SectionLabel("NAVIGATION & GRID") }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoCard)
+                        .background(VaultColors.CharcoalCard)
+                        .border(1.dp, config.defaultBorderColor, VaultShapes.BentoCard)
+                ) {
+                    PresetRow(
+                        title = "Default Launch Tab",
+                        options = listOf("SFW" to "Main Vault", "ADD" to "Add (+)"),
+                        selected = settings.defaultLaunchTab,
+                        onSelect = onSetDefaultLaunchTab
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    PresetRow(
+                        title = "Grid Columns",
+                        options = listOf(2 to "2", 3 to "3", 4 to "4"),
+                        selected = settings.gridColumns,
+                        onSelect = onSetGridColumns
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    ToggleRow(
+                        title = "Show Media Badges",
+                        subtitle = "Display ▶ duration, IMG, and carousel slide count",
+                        checked = settings.showGridBadges,
+                        onCheckedChange = onSetShowGridBadges
+                    )
+                }
+            }
+
+            // 8. PLAYBACK & GESTURES
+            item { SectionLabel("PLAYBACK & GESTURES") }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoCard)
+                        .background(VaultColors.CharcoalCard)
+                        .border(1.dp, config.defaultBorderColor, VaultShapes.BentoCard)
+                ) {
+                    ToggleRow(
+                        icon = Icons.Rounded.Tune,
+                        title = "Auto-Scroll",
+                        subtitle = if (settings.autoNext) "Advances to next video when finished" else "Loops current video",
+                        checked = settings.autoNext,
+                        onCheckedChange = onSetAutoNext
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    ToggleRow(
+                        title = "Start Muted",
+                        subtitle = "Mute audio when opening the video viewer",
+                        checked = settings.startMuted,
+                        onCheckedChange = onSetStartMuted
+                    )
+                    HorizontalDivider(color = config.defaultBorderColor)
+                    ToggleRow(
+                        title = "Pinch-to-Zoom",
+                        subtitle = "Zoom videos & photos manually beyond Fit",
+                        checked = settings.pinchToZoomEnabled,
+                        onCheckedChange = onSetPinchToZoom
+                    )
+                }
+            }
+
+            // 9. DANGER ZONE (Coral #FF6550 — Nuke Public, Nuke Private, Nuke Music; NO "Nuke All")
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VaultShapes.BentoCard)
+                        .background(VaultColors.PopCoral)
+                ) {
+                    Text(
+                        text = "DANGER ZONE",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.7.sp
+                        ),
+                        color = VaultColors.DarkInk,
+                        modifier = Modifier.padding(start = 18.dp, top = 16.dp, bottom = 4.dp)
+                    )
+                    ActionRow(
+                        icon = Icons.Rounded.DeleteForever,
+                        title = "Nuke Public",
+                        subtitle = "Delete all public videos, photos & carousels",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = { confirmNukeCategory = VaultCategory.SFW }
+                    )
+                    HorizontalDivider(color = VaultColors.DarkInk.copy(alpha = 0.16f))
+                    ActionRow(
+                        icon = Icons.Rounded.Fingerprint,
+                        title = "Nuke Private",
+                        subtitle = "Requires unlock • Delete all private items",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = {
+                            onVerifyNukePrivate {
+                                confirmNukeCategory = VaultCategory.NSFW
                             }
-                        )
-                        HorizontalDivider(color = config.defaultBorderColor)
-                        ActionRow(
-                            icon = Icons.Rounded.DeleteForever,
-                            title = "Nuke Music",
-                            subtitle = "Delete all saved music tracks",
-                            tint = VaultColors.SubtleDanger,
-                            onClick = { confirmNukeCategory = VaultCategory.MUSIC }
-                        )
-                    }
+                        }
+                    )
+                    HorizontalDivider(color = VaultColors.DarkInk.copy(alpha = 0.16f))
+                    ActionRow(
+                        icon = Icons.Rounded.DeleteForever,
+                        title = "Nuke Music",
+                        subtitle = "Delete all saved music tracks",
+                        tint = VaultColors.DarkInk,
+                        subtitleColor = VaultColors.DarkInkMuted,
+                        onClick = { confirmNukeCategory = VaultCategory.MUSIC }
+                    )
                 }
             }
         }
@@ -629,16 +789,59 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun StorageMetricPill(
+    label: String,
+    value: String,
+    meta: String,
+    containerColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(VaultShapes.BentoInner)
+            .background(containerColor)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.7.sp
+            ),
+            color = VaultColors.DarkInkMuted
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Black
+            ),
+            color = VaultColors.DarkInk
+        )
+        if (meta.isNotBlank()) {
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+                color = VaultColors.DarkInkMuted,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun SectionLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium.copy(
             fontSize = 11.sp,
-            letterSpacing = 0.8.sp,
-            fontWeight = FontWeight.SemiBold
+            letterSpacing = 0.9.sp,
+            fontWeight = FontWeight.Black
         ),
-        color = VaultColors.TextTertiary,
-        modifier = Modifier.padding(start = 6.dp, top = 4.dp)
+        color = VaultColors.MutedInk,
+        modifier = Modifier.padding(start = 6.dp, top = 2.dp)
     )
 }
 
@@ -649,24 +852,22 @@ private fun ActionRow(
     subtitle: String,
     loading: Boolean = false,
     enabled: Boolean = true,
-    tint: Color = VaultColors.TextPrimary,
-    trailingLabel: String? = null,
-    trailingColor: Color = VaultColors.TextPrimary,
-    onTrailingClick: (() -> Unit)? = null,
+    tint: Color = VaultColors.LightInk,
+    subtitleColor: Color = VaultColors.MutedInk,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (loading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(20.dp),
                 strokeWidth = 2.dp,
-                color = VaultColors.TextPrimary
+                color = tint
             )
         } else {
             Icon(
@@ -681,23 +882,13 @@ private fun ActionRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.Bold,
                 color = tint
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = VaultColors.TextSecondary
-            )
-        }
-        if (trailingLabel != null && onTrailingClick != null) {
-            Text(
-                text = trailingLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = trailingColor,
-                modifier = Modifier
-                    .clickable(onClick = onTrailingClick)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                color = subtitleColor
             )
         }
     }
@@ -715,14 +906,14 @@ private fun ToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = VaultColors.TextPrimary,
+                tint = VaultColors.PopIceBlue,
                 modifier = Modifier.size(21.dp)
             )
             Spacer(modifier = Modifier.width(14.dp))
@@ -731,13 +922,13 @@ private fun ToggleRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = VaultColors.TextPrimary
+                fontWeight = FontWeight.SemiBold,
+                color = VaultColors.LightInk
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = VaultColors.TextSecondary
+                color = VaultColors.MutedInk
             )
         }
         Spacer(modifier = Modifier.width(10.dp))
@@ -745,11 +936,11 @@ private fun ToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = VaultColors.PitchBlack,
-                checkedTrackColor = VaultColors.TextPrimary,
-                uncheckedThumbColor = VaultColors.TextSecondary,
-                uncheckedTrackColor = Color(0xFF2C2C2E),
-                uncheckedBorderColor = Color.Transparent
+                checkedThumbColor = VaultColors.DarkInk,
+                checkedTrackColor = VaultColors.PopSage,
+                uncheckedThumbColor = VaultColors.MutedInk,
+                uncheckedTrackColor = VaultColors.CharcoalDock,
+                uncheckedBorderColor = VaultColors.CharcoalStrokeSubtle
             )
         )
     }
@@ -766,31 +957,40 @@ private fun SliderRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 18.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold,
+                color = VaultColors.LightInk
             )
-            Text(
-                text = valueLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = VaultColors.TextSecondary
-            )
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(VaultColors.CharcoalDock)
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = valueLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                    color = VaultColors.PopMarigold
+                )
+            }
         }
         Slider(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
             colors = SliderDefaults.colors(
-                thumbColor = VaultColors.TextPrimary,
-                activeTrackColor = VaultColors.TextPrimary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                thumbColor = VaultColors.PopWhite,
+                activeTrackColor = VaultColors.PopIndigo,
+                inactiveTrackColor = Color.White.copy(alpha = 0.14f)
             )
         )
     }
@@ -807,60 +1007,52 @@ private fun <T> PresetRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = title,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
+            color = VaultColors.LightInk,
             modifier = Modifier.weight(1f)
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             options.forEach { (value, label) ->
                 val isSelected = value == selected
+                val bg by animateColorAsState(
+                    targetValue = if (isSelected) VaultColors.PopWhite else VaultColors.CharcoalDock,
+                    animationSpec = VaultMotion.colorSpring,
+                    label = "presetBg"
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (isSelected) VaultColors.DarkInk else VaultColors.MutedInk,
+                    animationSpec = VaultMotion.colorSpring,
+                    label = "presetFg"
+                )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.05f))
+                        .bounceClick(pressedScale = 0.94f) { onSelect(value) }
+                        .clip(CircleShape)
+                        .background(bg)
                         .border(
                             width = 1.dp,
-                            color = if (isSelected) config.specularBorderColor else config.defaultBorderColor,
-                            shape = RoundedCornerShape(12.dp)
+                            color = if (isSelected) Color.Transparent else config.defaultBorderColor,
+                            shape = CircleShape
                         )
-                        .clickable { onSelect(value) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isSelected) VaultColors.TextPrimary else VaultColors.TextSecondary
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = fg
                     )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun StorageStatRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = VaultColors.TextSecondary
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelMedium,
-            color = VaultColors.TextSecondary
-        )
     }
 }
 
@@ -881,84 +1073,90 @@ private fun PasteCookiesDialog(
                 .clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center
         ) {
-            LiquidGlassSurface(
+            Column(
                 modifier = Modifier
                     .padding(horizontal = 20.dp)
                     .fillMaxWidth()
-                    .clickable(enabled = false) {},
-                shape = RoundedCornerShape(24.dp),
-                fillColor = VaultColors.GlassFillStrong,
-                borderColor = VaultColors.GlassBorderSpecular,
-                blurRadiusPx = 0f
+                    .clip(VaultShapes.BentoHero)
+                    .background(VaultColors.CharcoalElevated)
+                    .border(1.dp, VaultColors.CharcoalStroke, VaultShapes.BentoHero)
+                    .clickable(enabled = false) {}
+                    .navigationBarsPadding()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
+                Text(
+                    text = "PASTE NETSCAPE COOKIES.TXT",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = VaultColors.PopIceBlue
+                )
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .height(180.dp)
+                        .clip(VaultShapes.BentoInner)
+                        .background(VaultColors.CharcoalDock)
+                        .border(1.dp, VaultColors.CharcoalStrokeSubtle, VaultShapes.BentoInner)
+                        .padding(12.dp)
                 ) {
-                    Text(
-                        text = "Paste Netscape cookies.txt",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp)
-                            .background(Color(0xFF0A0A0C), RoundedCornerShape(14.dp))
-                            .border(1.dp, VaultColors.GlassBorder, RoundedCornerShape(14.dp))
-                            .padding(12.dp)
-                    ) {
-                        if (text.isEmpty()) {
-                            Text(
-                                text = "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t...",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = VaultColors.TextTertiary
-                            )
-                        }
-                        BasicTextField(
-                            value = text,
-                            onValueChange = { text = it },
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                color = VaultColors.TextPrimary
-                            ),
-                            cursorBrush = SolidColor(VaultColors.TextPrimary),
-                            modifier = Modifier.fillMaxSize()
+                    if (text.isEmpty()) {
+                        Text(
+                            text = "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t...",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = VaultColors.SubtleInk
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            color = VaultColors.LightInk
+                        ),
+                        cursorBrush = SolidColor(VaultColors.PopIceBlue),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .bounceClick(pressedScale = 0.95f, onClick = onDismiss)
+                            .clip(CircleShape)
+                            .background(VaultColors.CharcoalCard),
+                        contentAlignment = Alignment.Center
                     ) {
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clickable(onClick = onDismiss),
-                            shape = RoundedCornerShape(14.dp),
-                            fillColor = VaultColors.GlassFillSubtle
-                        ) {
-                            Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextSecondary)
-                        }
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clickable(enabled = text.isNotBlank()) { onSave(text) },
-                            shape = RoundedCornerShape(14.dp),
-                            fillColor = Color(0xE6FFFFFF),
-                            borderColor = Color.Transparent,
-                            specularAlpha = 0f
-                        ) {
-                            Text(
-                                "Save Cookies",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = VaultColors.PitchBlack
-                            )
-                        }
+                        Text(
+                            "Cancel",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VaultColors.LightInk
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .bounceClick(enabled = text.isNotBlank(), pressedScale = 0.95f) { onSave(text) }
+                            .clip(CircleShape)
+                            .background(
+                                if (text.isNotBlank()) VaultColors.PopIceBlue else Color.White.copy(alpha = 0.2f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Save Cookies",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = VaultColors.DarkInk
+                        )
                     }
                 }
             }
@@ -983,89 +1181,95 @@ private fun RestoreBackupCodeDialog(
                 .clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center
         ) {
-            LiquidGlassSurface(
+            Column(
                 modifier = Modifier
                     .padding(horizontal = 20.dp)
                     .fillMaxWidth()
-                    .clickable(enabled = false) {},
-                shape = RoundedCornerShape(24.dp),
-                fillColor = VaultColors.GlassFillStrong,
-                borderColor = VaultColors.GlassBorderSpecular,
-                blurRadiusPx = 0f
+                    .clip(VaultShapes.BentoHero)
+                    .background(VaultColors.CharcoalElevated)
+                    .border(1.dp, VaultColors.CharcoalStroke, VaultShapes.BentoHero)
+                    .clickable(enabled = false) {}
+                    .navigationBarsPadding()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
+                Text(
+                    text = "RESTORE FROM BACKUP CODE",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = VaultColors.PopMarigold
+                )
+                Text(
+                    text = "Paste your RVB1:... code. Cookies, playlists, tags, favorites, and missing item queues will be restored.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = VaultColors.MutedInk
+                )
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .height(140.dp)
+                        .clip(VaultShapes.BentoInner)
+                        .background(VaultColors.CharcoalDock)
+                        .border(1.dp, VaultColors.CharcoalStrokeSubtle, VaultShapes.BentoInner)
+                        .padding(12.dp)
                 ) {
-                    Text(
-                        text = "Restore from Backup Code",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Paste your RVB1:... code. Cookies, playlists, tags, favorites, and missing item queues will be restored.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = VaultColors.TextSecondary
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp)
-                            .background(Color(0xFF0A0A0C), RoundedCornerShape(14.dp))
-                            .border(1.dp, VaultColors.GlassBorder, RoundedCornerShape(14.dp))
-                            .padding(12.dp)
-                    ) {
-                        if (text.isEmpty()) {
-                            Text(
-                                text = "RVB1:...",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = VaultColors.TextTertiary
-                            )
-                        }
-                        BasicTextField(
-                            value = text,
-                            onValueChange = { text = it },
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                color = VaultColors.TextPrimary
-                            ),
-                            cursorBrush = SolidColor(VaultColors.TextPrimary),
-                            modifier = Modifier.fillMaxSize()
+                    if (text.isEmpty()) {
+                        Text(
+                            text = "RVB1:...",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = VaultColors.SubtleInk
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            color = VaultColors.LightInk
+                        ),
+                        cursorBrush = SolidColor(VaultColors.PopMarigold),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .bounceClick(pressedScale = 0.95f, onClick = onDismiss)
+                            .clip(CircleShape)
+                            .background(VaultColors.CharcoalCard),
+                        contentAlignment = Alignment.Center
                     ) {
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clickable(onClick = onDismiss),
-                            shape = RoundedCornerShape(14.dp),
-                            fillColor = VaultColors.GlassFillSubtle
-                        ) {
-                            Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextSecondary)
-                        }
-                        LiquidGlassSurface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clickable(enabled = text.isNotBlank()) { onRestore(text.trim()) },
-                            shape = RoundedCornerShape(14.dp),
-                            fillColor = Color(0xE6FFFFFF),
-                            borderColor = Color.Transparent,
-                            specularAlpha = 0f
-                        ) {
-                            Text(
-                                "Restore",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = VaultColors.PitchBlack
-                            )
-                        }
+                        Text(
+                            "Cancel",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VaultColors.LightInk
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .bounceClick(enabled = text.isNotBlank(), pressedScale = 0.95f) { onRestore(text.trim()) }
+                            .clip(CircleShape)
+                            .background(
+                                if (text.isNotBlank()) VaultColors.PopMarigold else Color.White.copy(alpha = 0.2f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Restore",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = VaultColors.DarkInk
+                        )
                     }
                 }
             }

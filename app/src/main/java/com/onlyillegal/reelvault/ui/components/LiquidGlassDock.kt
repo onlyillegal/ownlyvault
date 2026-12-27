@@ -1,23 +1,25 @@
 package com.onlyillegal.reelvault.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Lock
@@ -31,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -38,6 +41,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultMotion
 
 enum class VaultTab {
     SFW,
@@ -48,7 +52,9 @@ enum class VaultTab {
 }
 
 /**
- * Wide floating Liquid Glass pill dock with 5 equal-sized vector icons and zero text labels:
+ * Floating matte charcoal pill dock (#141414, subtle hairline border) with a crisp
+ * sliding white active indicator capsule and dark #141414 active icon ink.
+ * Exact 5-tab order:
  * 1. Main Vault (SFW)
  * 2. Music
  * 3. Add (+)
@@ -63,7 +69,12 @@ fun LiquidGlassDock(
 ) {
     val config = LocalGlassConfig.current
     val widthFraction = (config.dockWidthPercent / 100f).coerceIn(0.76f, 0.94f)
-    val dockFill = Color(0xFF141416).copy(alpha = config.dockOpacity.coerceIn(0.45f, 0.96f))
+    val dockFill = VaultColors.CharcoalDock.copy(alpha = config.dockOpacity.coerceIn(0.78f, 0.99f))
+    val borderColor = if (config.highContrastBorders) {
+        Color.White.copy(alpha = 0.28f)
+    } else {
+        VaultColors.CharcoalStrokeSubtle
+    }
 
     Box(
         modifier = modifier
@@ -72,60 +83,88 @@ fun LiquidGlassDock(
             .padding(bottom = 14.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
-        LiquidGlassSurface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth(widthFraction)
-                .height(58.dp),
-            shape = RoundedCornerShape(30.dp),
-            fillColor = dockFill,
-            borderColor = config.defaultBorderColor,
-            borderWidth = 1.dp,
-            blurRadiusPx = config.blurRadiusPx,
-            specularAlpha = 0.10f
+                .height(60.dp)
+                .shadow(
+                    elevation = 16.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.55f),
+                    spotColor = Color.Black.copy(alpha = 0.55f)
+                )
+                .clip(CircleShape)
+                .background(dockFill)
+                .border(width = 1.dp, color = borderColor, shape = CircleShape)
+                .padding(horizontal = 6.dp, vertical = 6.dp)
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight()
-                    .padding(horizontal = 5.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                DockIconSlot(
-                    icon = Icons.Rounded.SmartDisplay,
-                    contentDescription = "Main Vault",
-                    selected = activeTab == VaultTab.SFW,
-                    onClick = { onSelectTab(VaultTab.SFW) },
-                    modifier = Modifier.weight(1f)
+                val tabCount = VaultTab.entries.size
+                val slotWidth = maxWidth / tabCount
+                val targetOffset = slotWidth * activeTab.ordinal
+                val indicatorOffset by animateDpAsState(
+                    targetValue = targetOffset,
+                    animationSpec = VaultMotion.dpSpring,
+                    label = "dockActiveIndicatorOffset"
                 )
-                DockIconSlot(
-                    icon = Icons.Rounded.MusicNote,
-                    contentDescription = "Music",
-                    selected = activeTab == VaultTab.MUSIC,
-                    onClick = { onSelectTab(VaultTab.MUSIC) },
-                    modifier = Modifier.weight(1f)
+
+                // Crisp sliding white capsule behind the active tab icon
+                Box(
+                    modifier = Modifier
+                        .offset(x = indicatorOffset)
+                        .width(slotWidth)
+                        .fillMaxHeight()
+                        .padding(horizontal = 2.dp)
+                        .clip(CircleShape)
+                        .background(VaultColors.PopWhite)
                 )
-                DockIconSlot(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "Add",
-                    selected = activeTab == VaultTab.ADD,
-                    onClick = { onSelectTab(VaultTab.ADD) },
-                    modifier = Modifier.weight(1f)
-                )
-                DockIconSlot(
-                    icon = Icons.Rounded.Lock,
-                    contentDescription = "Private",
-                    selected = activeTab == VaultTab.NSFW,
-                    onClick = { onSelectTab(VaultTab.NSFW) },
-                    modifier = Modifier.weight(1f)
-                )
-                DockIconSlot(
-                    icon = Icons.Rounded.Settings,
-                    contentDescription = "Settings",
-                    selected = activeTab == VaultTab.SETTINGS,
-                    onClick = { onSelectTab(VaultTab.SETTINGS) },
-                    modifier = Modifier.weight(1f)
-                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DockIconSlot(
+                        icon = Icons.Rounded.SmartDisplay,
+                        contentDescription = "Main Vault",
+                        selected = activeTab == VaultTab.SFW,
+                        onClick = { onSelectTab(VaultTab.SFW) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DockIconSlot(
+                        icon = Icons.Rounded.MusicNote,
+                        contentDescription = "Music",
+                        selected = activeTab == VaultTab.MUSIC,
+                        onClick = { onSelectTab(VaultTab.MUSIC) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DockIconSlot(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "Add",
+                        selected = activeTab == VaultTab.ADD,
+                        onClick = { onSelectTab(VaultTab.ADD) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DockIconSlot(
+                        icon = Icons.Rounded.Lock,
+                        contentDescription = "Private",
+                        selected = activeTab == VaultTab.NSFW,
+                        onClick = { onSelectTab(VaultTab.NSFW) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DockIconSlot(
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        selected = activeTab == VaultTab.SETTINGS,
+                        onClick = { onSelectTab(VaultTab.SETTINGS) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -141,32 +180,27 @@ private fun DockIconSlot(
 ) {
     val haptics = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
-    val config = LocalGlassConfig.current
+    val isPressed by interactionSource.collectIsPressedAsState()
 
     val iconTint by animateColorAsState(
-        targetValue = if (selected) VaultColors.TextPrimary else VaultColors.TextSecondary,
-        label = "dockTint"
-    )
-    val pillFill by animateColorAsState(
-        targetValue = if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
-        label = "dockPill"
-    )
-    val pillBorder by animateColorAsState(
-        targetValue = if (selected) config.specularBorderColor else Color.Transparent,
-        label = "dockPillBorder"
+        targetValue = if (selected) VaultColors.DarkInk else VaultColors.MutedInk,
+        animationSpec = VaultMotion.colorSpring,
+        label = "dockIconTint"
     )
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1.0f else 0.94f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "dockScale"
+        targetValue = when {
+            isPressed -> 0.86f
+            selected -> 1.06f
+            else -> 0.96f
+        },
+        animationSpec = VaultMotion.pressSpring,
+        label = "dockIconScale"
     )
 
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .clip(RoundedCornerShape(24.dp))
-            .background(pillFill)
-            .border(width = 1.dp, color = pillBorder, shape = RoundedCornerShape(24.dp))
+            .clip(CircleShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -182,7 +216,7 @@ private fun DockIconSlot(
             contentDescription = contentDescription,
             tint = iconTint,
             modifier = Modifier
-                .size(24.dp)
+                .size(23.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale

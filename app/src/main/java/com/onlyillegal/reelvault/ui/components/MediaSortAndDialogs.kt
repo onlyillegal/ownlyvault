@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -54,6 +55,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.onlyillegal.reelvault.data.db.PlaylistEntity
 import com.onlyillegal.reelvault.data.db.ReelEntity
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
+import com.onlyillegal.reelvault.ui.theme.bounceClick
 
 enum class MediaSortOption(val label: String) {
     NEWEST("Newest"),
@@ -86,45 +89,47 @@ fun SortDropdownChip(
     Box(modifier = modifier) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color.White.copy(alpha = 0.06f))
-                .border(1.dp, config.defaultBorderColor, RoundedCornerShape(14.dp))
-                .clickable { expanded = true }
-                .padding(horizontal = 9.dp, vertical = 4.dp),
+                .bounceClick(pressedScale = 0.94f) { expanded = true }
+                .clip(CircleShape)
+                .background(VaultColors.CharcoalCard)
+                .border(1.dp, config.defaultBorderColor, CircleShape)
+                .padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Sort,
                 contentDescription = "Sort",
-                tint = VaultColors.TextSecondary,
+                tint = VaultColors.PopIceBlue,
                 modifier = Modifier.size(13.dp)
             )
             Text(
                 text = selected.label,
                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                color = VaultColors.TextPrimary
+                color = VaultColors.LightInk
             )
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
-                tint = VaultColors.TextSecondary,
-                modifier = Modifier.size(13.dp)
+                tint = VaultColors.MutedInk,
+                modifier = Modifier.size(14.dp)
             )
         }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = VaultColors.ElevatedSheet
+            containerColor = VaultColors.CharcoalElevated,
+            shape = VaultShapes.BentoTile
         ) {
             MediaSortOption.entries.forEach { option ->
+                val isSelected = option == selected
                 DropdownMenuItem(
                     text = {
                         Text(
                             text = option.label,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (option == selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (option == selected) VaultColors.SavedCheck else VaultColors.TextPrimary
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) VaultColors.PopMarigold else VaultColors.LightInk
                         )
                     },
                     onClick = {
@@ -145,11 +150,15 @@ fun TagChipsRow(tags: String, modifier: Modifier = Modifier) {
     if (list.isEmpty()) return
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
-            text = "Tags",
-            style = MaterialTheme.typography.labelMedium,
-            color = VaultColors.TextTertiary
+            text = "TAGS",
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp
+            ),
+            color = VaultColors.MutedInk
         )
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -159,15 +168,17 @@ fun TagChipsRow(tags: String, modifier: Modifier = Modifier) {
             list.forEach { tag ->
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.09f))
-                        .border(1.dp, VaultColors.GlassBorder, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                        .clip(CircleShape)
+                        .background(VaultColors.PopIceBlue)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = "#$tag",
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                        color = VaultColors.TextPrimary
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = VaultColors.DarkInk
                     )
                 }
             }
@@ -193,70 +204,67 @@ fun RenameAndTagsDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.65f))
+                .background(Color.Black.copy(alpha = 0.70f))
                 .clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center
         ) {
-            LiquidGlassSurface(
+            Column(
                 modifier = Modifier
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = 22.dp)
                     .fillMaxWidth()
-                    .clickable(enabled = false) {},
-                shape = RoundedCornerShape(24.dp),
-                fillColor = VaultColors.GlassFillStrong,
-                borderColor = config.specularBorderColor,
-                specularAlpha = 0.10f
+                    .clip(VaultShapes.BentoHero)
+                    .background(VaultColors.CharcoalElevated)
+                    .border(1.dp, config.specularBorderColor, VaultShapes.BentoHero)
+                    .clickable(enabled = false) {}
+                    .padding(horizontal = 22.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Text(
+                    text = "RENAME & TAGS",
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = VaultColors.LightInk
+                )
+
+                GlassTextInput(
+                    label = "Title",
+                    value = titleText,
+                    placeholder = "Display title",
+                    onValueChange = { titleText = it }
+                )
+
+                GlassTextInput(
+                    label = "Tags (comma-separated)",
+                    value = tagsText,
+                    placeholder = "chill, workout, fav",
+                    onValueChange = { tagsText = it }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Rename & Tags",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = VaultColors.TextPrimary
+                    DialogActionButton(
+                        label = "Cancel",
+                        primary = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = onDismiss
                     )
-
-                    GlassTextInput(
-                        label = "Title",
-                        value = titleText,
-                        placeholder = "Display title",
-                        onValueChange = { titleText = it }
+                    DialogActionButton(
+                        label = "Save",
+                        primary = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val normalizedTags = tagsText.split(',')
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .distinctBy { it.lowercase() }
+                                .joinToString(", ")
+                            onSave(titleText.trim().ifBlank { initialTitle }, normalizedTags)
+                        }
                     )
-
-                    GlassTextInput(
-                        label = "Tags (comma-separated)",
-                        value = tagsText,
-                        placeholder = "chill, workout, fav",
-                        onValueChange = { tagsText = it }
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        DialogActionButton(
-                            label = "Cancel",
-                            primary = false,
-                            modifier = Modifier.weight(1f),
-                            onClick = onDismiss
-                        )
-                        DialogActionButton(
-                            label = "Save",
-                            primary = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val normalizedTags = tagsText.split(',')
-                                    .map { it.trim() }
-                                    .filter { it.isNotBlank() }
-                                    .distinctBy { it.lowercase() }
-                                    .joinToString(", ")
-                                onSave(titleText.trim().ifBlank { initialTitle }, normalizedTags)
-                            }
-                        )
-                    }
                 }
             }
         }
@@ -281,55 +289,52 @@ fun CreateOrRenamePlaylistDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.65f))
+                .background(Color.Black.copy(alpha = 0.70f))
                 .clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center
         ) {
-            LiquidGlassSurface(
+            Column(
                 modifier = Modifier
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = 22.dp)
                     .fillMaxWidth()
-                    .clickable(enabled = false) {},
-                shape = RoundedCornerShape(24.dp),
-                fillColor = VaultColors.GlassFillStrong,
-                borderColor = config.specularBorderColor,
-                specularAlpha = 0.10f
+                    .clip(VaultShapes.BentoHero)
+                    .background(VaultColors.CharcoalElevated)
+                    .border(1.dp, config.specularBorderColor, VaultShapes.BentoHero)
+                    .clickable(enabled = false) {}
+                    .padding(horizontal = 22.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Text(
+                    text = title.uppercase(),
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = VaultColors.LightInk
+                )
+                GlassTextInput(
+                    label = "Playlist name",
+                    value = name,
+                    placeholder = "e.g. Favorites, Late Night",
+                    onValueChange = { name = it }
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = VaultColors.TextPrimary
+                    DialogActionButton(
+                        label = "Cancel",
+                        primary = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = onDismiss
                     )
-                    GlassTextInput(
-                        label = "Playlist name",
-                        value = name,
-                        placeholder = "e.g. Favorites, Late Night",
-                        onValueChange = { name = it }
+                    DialogActionButton(
+                        label = confirmLabel,
+                        primary = true,
+                        enabled = name.trim().isNotEmpty(),
+                        modifier = Modifier.weight(1f),
+                        onClick = { onConfirm(name.trim()) }
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        DialogActionButton(
-                            label = "Cancel",
-                            primary = false,
-                            modifier = Modifier.weight(1f),
-                            onClick = onDismiss
-                        )
-                        DialogActionButton(
-                            label = confirmLabel,
-                            primary = true,
-                            enabled = name.trim().isNotEmpty(),
-                            modifier = Modifier.weight(1f),
-                            onClick = { onConfirm(name.trim()) }
-                        )
-                    }
                 }
             }
         }
@@ -349,20 +354,24 @@ fun AddToPlaylistSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = VaultColors.ElevatedSheet,
-        contentColor = VaultColors.TextPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.65f)
+        shape = VaultShapes.SheetTop,
+        containerColor = VaultColors.CharcoalElevated,
+        contentColor = VaultColors.LightInk,
+        scrimColor = Color.Black.copy(alpha = 0.68f)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 16.dp)
+                .padding(bottom = 18.dp)
         ) {
             Text(
-                text = if (itemCount == 1) "Add to playlist" else "Add $itemCount items to playlist",
-                style = MaterialTheme.typography.titleMedium,
-                color = VaultColors.TextPrimary,
+                text = if (itemCount == 1) "ADD TO PLAYLIST" else "ADD $itemCount TO PLAYLIST",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.5.sp
+                ),
+                color = VaultColors.LightInk,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
             )
             HorizontalDivider(color = config.defaultBorderColor)
@@ -370,22 +379,33 @@ fun AddToPlaylistSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onRequestCreateNew)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .bounceClick(pressedScale = 0.97f, onClick = onRequestCreateNew)
+                    .clip(VaultShapes.BentoInner)
+                    .background(VaultColors.PopIndigo)
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = null,
-                    tint = VaultColors.SavedCheck,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(VaultColors.PopWhite),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = VaultColors.DarkInk,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = "New playlist",
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = VaultColors.SavedCheck
+                    fontWeight = FontWeight.Bold,
+                    color = VaultColors.LightInk
                 )
             }
 
@@ -393,34 +413,43 @@ fun AddToPlaylistSheet(
                 Text(
                     text = "No playlists yet in this tab.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = VaultColors.TextTertiary,
+                    color = VaultColors.MutedInk,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                 )
             } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height((playlists.size * 52).coerceAtMost(280).dp)
+                        .height((playlists.size * 56).coerceAtMost(280).dp)
                 ) {
                     items(playlists, key = { it.id }) { pl ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onSelectPlaylist(pl) }
-                                .padding(horizontal = 20.dp, vertical = 13.dp),
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlaylistPlay,
-                                contentDescription = null,
-                                tint = VaultColors.TextSecondary,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(VaultColors.CharcoalCard),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlaylistPlay,
+                                    contentDescription = null,
+                                    tint = VaultColors.PopIceBlue,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
                                 text = pl.name,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = VaultColors.TextPrimary,
+                                fontWeight = FontWeight.Medium,
+                                color = VaultColors.LightInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -440,33 +469,33 @@ private fun GlassTextInput(
     onValueChange: (String) -> Unit
 ) {
     val config = LocalGlassConfig.current
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = VaultColors.TextSecondary
+            color = VaultColors.MutedInk
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF141417))
-                .border(1.dp, config.defaultBorderColor, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 11.dp)
+                .clip(VaultShapes.BentoInner)
+                .background(VaultColors.CharcoalCard)
+                .border(1.dp, config.defaultBorderColor, VaultShapes.BentoInner)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             if (value.isEmpty()) {
                 Text(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = VaultColors.TextTertiary
+                    color = VaultColors.SubtleInk
                 )
             }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = VaultColors.TextPrimary),
-                cursorBrush = SolidColor(VaultColors.TextPrimary),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = VaultColors.LightInk),
+                cursorBrush = SolidColor(VaultColors.PopMarigold),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -483,28 +512,28 @@ private fun DialogActionButton(
 ) {
     Box(
         modifier = modifier
-            .height(44.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(46.dp)
+            .bounceClick(enabled = enabled, pressedScale = 0.95f, onClick = onClick)
+            .clip(CircleShape)
             .background(
                 when {
-                    primary && enabled -> Color(0xE6FFFFFF)
+                    primary && enabled -> VaultColors.PopWhite
                     primary -> Color.White.copy(alpha = 0.25f)
-                    else -> VaultColors.GlassFillSubtle
+                    else -> VaultColors.CharcoalCard
                 }
             )
             .border(
                 width = 1.dp,
-                color = if (primary) Color.Transparent else VaultColors.GlassBorder,
-                shape = RoundedCornerShape(14.dp)
-            )
-            .clickable(enabled = enabled, onClick = onClick),
+                color = if (primary) Color.Transparent else VaultColors.CharcoalStrokeSubtle,
+                shape = CircleShape
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = if (primary) VaultColors.PitchBlack else VaultColors.TextSecondary
+            fontWeight = FontWeight.Bold,
+            color = if (primary) VaultColors.DarkInk else VaultColors.LightInk
         )
     }
 }

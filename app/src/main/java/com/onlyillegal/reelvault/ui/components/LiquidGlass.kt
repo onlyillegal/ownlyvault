@@ -3,9 +3,7 @@ package com.onlyillegal.reelvault.ui.components
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,20 +31,21 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultMotion
 
 @Immutable
 data class GlassConfig(
-    val canvasColor: Color = VaultColors.PitchBlack,
+    val canvasColor: Color = VaultColors.CharcoalCanvas,
     val blurRadiusPx: Float = 24f,
-    val dockOpacity: Float = 0.85f,
-    val dockWidthPercent: Int = 80,
+    val dockOpacity: Float = 0.94f,
+    val dockWidthPercent: Int = 82,
     val highContrastBorders: Boolean = false
 ) {
     val defaultBorderColor: Color
-        get() = if (highContrastBorders) Color.White.copy(alpha = 0.24f) else VaultColors.GlassBorder
+        get() = if (highContrastBorders) Color.White.copy(alpha = 0.28f) else VaultColors.CharcoalStrokeSubtle
 
     val specularBorderColor: Color
-        get() = if (highContrastBorders) Color.White.copy(alpha = 0.36f) else VaultColors.GlassBorderSpecular
+        get() = if (highContrastBorders) Color.White.copy(alpha = 0.42f) else VaultColors.CharcoalStroke
 }
 
 val LocalGlassConfig = compositionLocalOf { GlassConfig() }
@@ -124,8 +123,8 @@ fun LiquidGlassIconButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = VaultMotion.pressSpring,
         label = "glassButtonScale"
     )
     val haptics = LocalHapticFeedback.current

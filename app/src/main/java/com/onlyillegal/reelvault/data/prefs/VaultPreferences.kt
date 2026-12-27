@@ -20,13 +20,13 @@ data class VaultSettings(
     val biometricEnabled: Boolean = true,
     val autoLockOnStop: Boolean = true,
     val alwaysSecureWindow: Boolean = false,
-    // Display & AMOLED contrast
-    val pureBlackAmoled: Boolean = true,
+    // Display & matte warm charcoal canvas (toggleable to pure #000000 AMOLED)
+    val pureBlackAmoled: Boolean = false,
     val highContrastBorders: Boolean = false,
-    // Liquid Glass appearance
+    // Dock & surface appearance
     val glassBlurRadius: Float = 24f,
-    val dockOpacity: Float = 0.85f,
-    val dockWidthPercent: Int = 80, // 72, 80, 90
+    val dockOpacity: Float = 0.94f,
+    val dockWidthPercent: Int = 82, // 72, 80, 90
     // Navigation & Grid
     val defaultLaunchTab: String = "SFW", // SFW (Main Vault) or ADD (never NSFW)
     val gridColumns: Int = 3, // 2, 3, 4
@@ -80,12 +80,12 @@ class VaultPreferences(private val context: Context) {
             autoLockOnStop = prefs[Keys.AUTO_LOCK_ON_STOP] ?: true,
             alwaysSecureWindow = prefs[Keys.ALWAYS_SECURE_WINDOW] ?: false,
 
-            pureBlackAmoled = prefs[Keys.PURE_BLACK_AMOLED] ?: true,
+            pureBlackAmoled = prefs[Keys.PURE_BLACK_AMOLED] ?: false,
             highContrastBorders = prefs[Keys.HIGH_CONTRAST_BORDERS] ?: false,
 
             glassBlurRadius = (prefs[Keys.GLASS_BLUR_RADIUS] ?: 24f).coerceIn(0f, 40f),
-            dockOpacity = (prefs[Keys.DOCK_OPACITY] ?: 0.85f).coerceIn(0.45f, 0.96f),
-            dockWidthPercent = (prefs[Keys.DOCK_WIDTH_PERCENT] ?: 80).coerceIn(72, 92),
+            dockOpacity = (prefs[Keys.DOCK_OPACITY] ?: 0.94f).coerceIn(0.45f, 0.96f),
+            dockWidthPercent = (prefs[Keys.DOCK_WIDTH_PERCENT] ?: 82).coerceIn(72, 92),
 
             defaultLaunchTab = when (prefs[Keys.DEFAULT_LAUNCH_TAB]) {
                 "ADD" -> "ADD"

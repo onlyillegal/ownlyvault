@@ -1,8 +1,12 @@
 package com.onlyillegal.reelvault.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -99,18 +103,22 @@ import com.onlyillegal.reelvault.data.db.ReelEntity
 import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.data.share.SharePackCodec
 import com.onlyillegal.reelvault.ui.components.AddToPlaylistSheet
+import com.onlyillegal.reelvault.ui.components.BentoScreenTitle
 import com.onlyillegal.reelvault.ui.components.CreateOrRenamePlaylistDialog
 import com.onlyillegal.reelvault.ui.components.FormatUtils
 import com.onlyillegal.reelvault.ui.components.GlassConfirmDialog
-import com.onlyillegal.reelvault.ui.components.LiquidGlassIconButton
-import com.onlyillegal.reelvault.ui.components.LiquidGlassSurface
 import com.onlyillegal.reelvault.ui.components.LocalGlassConfig
 import com.onlyillegal.reelvault.ui.components.MediaSortOption
 import com.onlyillegal.reelvault.ui.components.RenameAndTagsDialog
 import com.onlyillegal.reelvault.ui.components.SortDropdownChip
 import com.onlyillegal.reelvault.ui.components.TagChipsRow
+import com.onlyillegal.reelvault.ui.components.WhiteActionCircleButton
 import com.onlyillegal.reelvault.ui.components.sortMediaItems
 import com.onlyillegal.reelvault.ui.theme.VaultColors
+import com.onlyillegal.reelvault.ui.theme.VaultMotion
+import com.onlyillegal.reelvault.ui.theme.VaultShapes
+import com.onlyillegal.reelvault.ui.theme.bounceClick
+import com.onlyillegal.reelvault.ui.theme.bounceCombinedClick
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.io.File
@@ -192,11 +200,15 @@ fun VaultGridScreen(
     val initialPage = filters.indexOf(activeFilter).coerceAtLeast(0)
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { filters.size })
 
+    var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var platformFilter by remember { mutableStateOf(PlatformFilter.ALL) }
     var favoritesOnly by remember { mutableStateOf(false) }
     var sortOption by remember { mutableStateOf(MediaSortOption.NEWEST) }
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+
+    val vaultAccent = if (category == VaultCategory.NSFW) VaultColors.PopCoral else VaultColors.PopIndigo
+    val vaultAccentInk = if (category == VaultCategory.NSFW) VaultColors.DarkInk else VaultColors.LightInk
 
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var playlistMenuTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
@@ -304,35 +316,32 @@ fun VaultGridScreen(
             .statusBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Minimal header
+            // Bold uppercase bento header with signature white circular action buttons
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (category == VaultCategory.NSFW) Icons.Rounded.Lock
-                        else Icons.Rounded.SmartDisplay,
-                        contentDescription = null,
-                        tint = VaultColors.TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (inSelectionMode) {
-                            "${selectedIds.size} selected"
-                        } else if (category == VaultCategory.NSFW) {
-                            "Private · $currentPageCount"
-                        } else {
-                            "Vault · $currentPageCount"
-                        },
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        color = VaultColors.TextPrimary
-                    )
-                }
+                BentoScreenTitle(
+                    title = if (inSelectionMode) {
+                        "${selectedIds.size} SELECTED"
+                    } else if (category == VaultCategory.NSFW) {
+                        "PRIVATE"
+                    } else {
+                        "VAULT"
+                    },
+                    subtitle = if (inSelectionMode) {
+                        "Tap items to toggle selection"
+                    } else {
+                        "$currentPageCount ${if (currentPageCount == 1) "item" else "items"}"
+                    },
+                    accentColor = vaultAccent,
+                    leadingIcon = if (category == VaultCategory.NSFW) Icons.Rounded.Lock
+                    else Icons.Rounded.SmartDisplay,
+                    modifier = Modifier.weight(1f)
+                )
 
                 if (inSelectionMode) {
                     val activeGridItems = when (filters.getOrElse(pagerState.currentPage) { MediaFilter.ALL }) {
@@ -341,107 +350,129 @@ fun VaultGridScreen(
                         MediaFilter.PHOTOS -> photosOnly
                         MediaFilter.ALL -> scopedItems
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidGlassSurface(
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .height(34.dp)
-                                .clickable {
+                                .height(36.dp)
+                                .bounceClick(pressedScale = 0.94f) {
                                     selectedIds = if (selectedIds.size == activeGridItems.size) {
                                         emptySet()
                                     } else {
                                         activeGridItems.map { it.id }.toSet()
                                     }
-                                },
-                            shape = RoundedCornerShape(17.dp),
-                            fillColor = VaultColors.GlassFillSubtle
+                                }
+                                .clip(CircleShape)
+                                .background(vaultAccent)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = if (selectedIds.size == activeGridItems.size) "None" else "All",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = VaultColors.TextPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp)
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = vaultAccentInk
                             )
                         }
-                        LiquidGlassIconButton(
-                            onClick = { selectedIds = emptySet() },
-                            size = 34.dp,
-                            fillColor = VaultColors.GlassFillSubtle
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Cancel",
-                                tint = VaultColors.TextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Compact Search Bar
-            LiquidGlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .height(40.dp),
-                shape = RoundedCornerShape(20.dp),
-                fillColor = Color(0xFF121215),
-                borderColor = config.defaultBorderColor,
-                blurRadiusPx = 0f,
-                specularAlpha = 0.04f
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = VaultColors.TextTertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search title, platform, or link...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = VaultColors.TextTertiary
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                color = VaultColors.TextPrimary
-                            ),
-                            cursorBrush = SolidColor(VaultColors.TextPrimary),
-                            modifier = Modifier.fillMaxWidth()
+                        WhiteActionCircleButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Cancel selection",
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            onClick = { selectedIds = emptySet() }
                         )
                     }
-                    if (searchQuery.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .clickable { searchQuery = "" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear search",
-                                tint = VaultColors.TextSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WhiteActionCircleButton(
+                            icon = if (searchExpanded || searchQuery.isNotEmpty()) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (searchExpanded) "Close search" else "Search",
+                            size = 38.dp,
+                            iconSize = 19.dp,
+                            onClick = {
+                                if (searchExpanded || searchQuery.isNotEmpty()) {
+                                    searchExpanded = false
+                                    searchQuery = ""
+                                } else {
+                                    searchExpanded = true
+                                }
+                            }
+                        )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            // Collapsible capsule search bar with smooth animated size
+            AnimatedVisibility(
+                visible = searchExpanded || searchQuery.isNotEmpty(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 10.dp)
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(VaultColors.CharcoalCard)
+                        .border(1.dp, config.defaultBorderColor, CircleShape)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = VaultColors.MutedInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search title, platform, or link...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VaultColors.SubtleInk
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = VaultColors.LightInk
+                                ),
+                                cursorBrush = SolidColor(vaultAccent),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable { searchQuery = "" },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    tint = VaultColors.MutedInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             // Primary section chips: All · Shorts · Videos · Photos
             Row(
@@ -461,14 +492,16 @@ fun VaultGridScreen(
                     FilterChipPill(
                         label = label,
                         selected = pagerState.currentPage == idx,
+                        activeBg = vaultAccent,
+                        activeFg = vaultAccentInk,
                         onClick = { scope.launch { pagerState.animateScrollToPage(idx) } }
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Secondary platform chips (All / IG / Reddit / YT) + Favorites toggle pill
+            // Secondary platform chips (All / IG / Reddit / YT) + Favorites toggle + Sort pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -482,25 +515,32 @@ fun VaultGridScreen(
                     SmallFilterChipPill(
                         label = pf.label,
                         selected = platformFilter == pf,
+                        activeBg = VaultColors.PopIceBlue,
+                        activeFg = VaultColors.DarkInk,
                         onClick = { platformFilter = pf }
                     )
                 }
-                Spacer(modifier = Modifier.width(2.dp))
+                val favBg by animateColorAsState(
+                    targetValue = if (favoritesOnly) VaultColors.PopMarigold else VaultColors.CharcoalCard,
+                    animationSpec = VaultMotion.colorSpring,
+                    label = "favPillBg"
+                )
+                val favFg by animateColorAsState(
+                    targetValue = if (favoritesOnly) VaultColors.DarkInk else VaultColors.LightInk,
+                    animationSpec = VaultMotion.colorSpring,
+                    label = "favPillFg"
+                )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            if (favoritesOnly) VaultColors.FavoriteHeart.copy(alpha = 0.22f)
-                            else Color.White.copy(alpha = 0.05f)
-                        )
+                        .bounceClick(pressedScale = 0.94f) { favoritesOnly = !favoritesOnly }
+                        .clip(CircleShape)
+                        .background(favBg)
                         .border(
                             width = 1.dp,
-                            color = if (favoritesOnly) VaultColors.FavoriteHeart.copy(alpha = 0.65f)
-                            else config.defaultBorderColor,
-                            shape = RoundedCornerShape(14.dp)
+                            color = if (favoritesOnly) Color.Transparent else config.defaultBorderColor,
+                            shape = CircleShape
                         )
-                        .clickable { favoritesOnly = !favoritesOnly }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -508,19 +548,18 @@ fun VaultGridScreen(
                             imageVector = if (favoritesOnly) Icons.Rounded.Favorite
                             else Icons.Rounded.FavoriteBorder,
                             contentDescription = "Favorites",
-                            tint = if (favoritesOnly) VaultColors.FavoriteHeart else VaultColors.TextSecondary,
+                            tint = if (favoritesOnly) VaultColors.DarkInk else VaultColors.PopMarigold,
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Favorites",
                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                            fontWeight = if (favoritesOnly) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (favoritesOnly) VaultColors.TextPrimary else VaultColors.TextSecondary
+                            fontWeight = if (favoritesOnly) FontWeight.Bold else FontWeight.Medium,
+                            color = favFg
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(2.dp))
                 SortDropdownChip(
                     selected = sortOption,
                     onSelect = { sortOption = it }
@@ -531,50 +570,52 @@ fun VaultGridScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateContentSize(animationSpec = VaultMotion.contentSizeSpring)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp),
+                    .padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.07f))
-                        .border(1.dp, config.defaultBorderColor, RoundedCornerShape(14.dp))
-                        .clickable { showCreatePlaylistDialog = true }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .bounceClick(pressedScale = 0.94f) { showCreatePlaylistDialog = true }
+                        .clip(CircleShape)
+                        .background(VaultColors.PopSage)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "New playlist",
-                        tint = VaultColors.SavedCheck,
+                        tint = VaultColors.DarkInk,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = "Playlist",
                         style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                        color = VaultColors.SavedCheck,
-                        fontWeight = FontWeight.Medium
+                        color = VaultColors.DarkInk,
+                        fontWeight = FontWeight.Bold
                     )
                 }
 
                 playlists.forEach { pl ->
                     val selected = selectedPlaylistId == pl.id
+                    val plBg by animateColorAsState(
+                        targetValue = if (selected) vaultAccent else VaultColors.CharcoalCard,
+                        animationSpec = VaultMotion.colorSpring,
+                        label = "plPillBg"
+                    )
+                    val plFg by animateColorAsState(
+                        targetValue = if (selected) vaultAccentInk else VaultColors.LightInk,
+                        animationSpec = VaultMotion.colorSpring,
+                        label = "plPillFg"
+                    )
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                if (selected) VaultColors.TextPrimary else Color.White.copy(alpha = 0.05f)
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (selected) Color.Transparent else config.defaultBorderColor,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .combinedClickable(
+                            .bounceCombinedClick(
+                                pressedScale = 0.94f,
                                 onClick = {
                                     selectedPlaylistId = if (selected) null else pl.id
                                 },
@@ -583,21 +624,28 @@ fun VaultGridScreen(
                                     playlistMenuTarget = pl
                                 }
                             )
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .clip(CircleShape)
+                            .background(plBg)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) Color.Transparent else config.defaultBorderColor,
+                                shape = CircleShape
+                            )
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlaylistPlay,
                             contentDescription = null,
-                            tint = if (selected) VaultColors.PitchBlack else VaultColors.TextSecondary,
+                            tint = if (selected) plFg else VaultColors.MutedInk,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = pl.name,
                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) VaultColors.PitchBlack else VaultColors.TextSecondary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = plFg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -804,15 +852,16 @@ fun VaultGridScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 92.dp, start = 24.dp, end = 24.dp)
         ) {
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(24.dp),
-                fillColor = VaultColors.GlassFillStrong,
-                borderColor = config.specularBorderColor
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(VaultColors.CharcoalDock)
+                    .border(1.dp, config.specularBorderColor, CircleShape)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -870,9 +919,10 @@ fun VaultGridScreen(
         ModalBottomSheet(
             onDismissRequest = { menuReel = null },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -967,9 +1017,10 @@ fun VaultGridScreen(
         ModalBottomSheet(
             onDismissRequest = { infoReel = null },
             sheetState = sheetState,
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -1040,9 +1091,10 @@ fun VaultGridScreen(
         ModalBottomSheet(
             onDismissRequest = { playlistMenuTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = VaultColors.ElevatedSheet,
-            contentColor = VaultColors.TextPrimary,
-            scrimColor = Color.Black.copy(alpha = 0.6f)
+            shape = VaultShapes.SheetTop,
+            containerColor = VaultColors.CharcoalElevated,
+            contentColor = VaultColors.LightInk,
+            scrimColor = Color.Black.copy(alpha = 0.68f)
         ) {
             Column(
                 modifier = Modifier
@@ -1220,20 +1272,27 @@ private fun LongVideoFeedCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isSelected) Modifier.border(2.dp, Color.White.copy(alpha = 0.90f))
-                else Modifier
-            )
-            .combinedClickable(
+            .padding(horizontal = 16.dp)
+            .bounceCombinedClick(
+                pressedScale = 0.98f,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
+            .clip(VaultShapes.BentoCard)
+            .background(VaultColors.CharcoalCard)
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) VaultColors.PopWhite else VaultColors.CharcoalStrokeSubtle,
+                shape = VaultShapes.BentoCard
+            )
+            .padding(10.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .background(Color(0xFF0E0E10))
+                .clip(VaultShapes.BentoInner)
+                .background(VaultColors.CharcoalDock)
         ) {
             if (previewPath.isNotEmpty() && File(previewPath).exists()) {
                 AsyncImage(
@@ -1247,21 +1306,50 @@ private fun LongVideoFeedCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.42f))
+                        .background(Color.Black.copy(alpha = 0.44f))
                 )
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(10.dp)
-                        .size(24.dp)
-                        .background(VaultColors.TextPrimary, CircleShape),
+                        .size(26.dp)
+                        .background(VaultColors.PopWhite, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = "Selected",
-                        tint = VaultColors.PitchBlack,
-                        modifier = Modifier.size(15.dp)
+                        tint = VaultColors.DarkInk,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            if (showBadges) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (reel.platform.equals("YouTube", true)) VaultColors.PopCoral
+                            else VaultColors.PopIceBlue
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = when {
+                            reel.platform.equals("YouTube", true) -> "YT"
+                            reel.platform.equals("Instagram", true) -> "IG"
+                            reel.platform.equals("Reddit", true) -> "REDDIT"
+                            else -> reel.platform.uppercase().take(8)
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.5.sp
+                        ),
+                        color = VaultColors.DarkInk
                     )
                 }
             }
@@ -1270,13 +1358,18 @@ private fun LongVideoFeedCard(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .clip(CircleShape)
+                        .background(VaultColors.CharcoalDock.copy(alpha = 0.88f))
+                        .border(1.dp, VaultColors.CharcoalStroke, CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = FormatUtils.formatDuration(reel.durationMs),
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                        color = Color.White
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = VaultColors.LightInk
                     )
                 }
             }
@@ -1285,14 +1378,14 @@ private fun LongVideoFeedCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(3.5.dp)
                         .background(Color.White.copy(alpha = 0.25f))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(progress)
-                            .height(3.dp)
-                            .background(VaultColors.SubtleDanger)
+                            .height(3.5.dp)
+                            .background(VaultColors.PopCoral)
                     )
                 }
             }
@@ -1300,14 +1393,17 @@ private fun LongVideoFeedCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.Top
+                .padding(start = 6.dp, end = 2.dp, top = 10.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = reel.title.ifBlank { "Untitled video" },
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                    color = VaultColors.TextPrimary,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = VaultColors.LightInk,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1316,7 +1412,7 @@ private fun LongVideoFeedCard(
                     Text(
                         text = "${reel.platform} · $dateLabel",
                         style = MaterialTheme.typography.bodySmall,
-                        color = VaultColors.TextSecondary,
+                        color = VaultColors.MutedInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1325,8 +1421,8 @@ private fun LongVideoFeedCard(
                         Icon(
                             imageVector = Icons.Rounded.Favorite,
                             contentDescription = "Favorite",
-                            tint = VaultColors.FavoriteHeart,
-                            modifier = Modifier.size(12.dp)
+                            tint = VaultColors.PopMarigold,
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
@@ -1334,15 +1430,16 @@ private fun LongVideoFeedCard(
             Box(
                 modifier = Modifier
                     .size(36.dp)
+                    .bounceClick(pressedScale = 0.90f, onClick = onMenuClick)
                     .clip(CircleShape)
-                    .clickable(onClick = onMenuClick),
+                    .background(VaultColors.CharcoalDock),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Options",
-                    tint = VaultColors.TextSecondary,
-                    modifier = Modifier.size(19.dp)
+                    tint = VaultColors.LightInk,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -1361,21 +1458,35 @@ private fun ShortsShelfBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Rounded.SmartDisplay,
-                contentDescription = null,
-                tint = VaultColors.SubtleDanger,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(VaultColors.PopCoral),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SmartDisplay,
+                    contentDescription = null,
+                    tint = VaultColors.DarkInk,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
             Text(
-                text = "Shorts",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = VaultColors.TextPrimary
+                text = "SHORTS",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.8.sp,
+                    fontSize = 15.sp
+                ),
+                color = VaultColors.LightInk
             )
         }
 
@@ -1383,7 +1494,7 @@ private fun ShortsShelfBlock(
         rows.forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 rowItems.forEach { short ->
                     val previewPath = short.thumbPath.ifBlank { short.localVideoPath }
@@ -1392,16 +1503,17 @@ private fun ShortsShelfBlock(
                         modifier = Modifier
                             .weight(1f)
                             .aspectRatio(9f / 13f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF0E0E10))
-                            .then(
-                                if (isSelected) {
-                                    Modifier.border(2.dp, Color.White.copy(alpha = 0.90f), RoundedCornerShape(12.dp))
-                                } else Modifier
-                            )
-                            .combinedClickable(
+                            .bounceCombinedClick(
+                                pressedScale = 0.96f,
                                 onClick = { onShortClick(short) },
                                 onLongClick = { onShortLongClick(short) }
+                            )
+                            .clip(VaultShapes.BentoCard)
+                            .background(VaultColors.CharcoalCard)
+                            .border(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) VaultColors.PopWhite else VaultColors.CharcoalStrokeSubtle,
+                                shape = VaultShapes.BentoCard
                             )
                     ) {
                         if (previewPath.isNotEmpty() && File(previewPath).exists()) {
@@ -1416,21 +1528,21 @@ private fun ShortsShelfBlock(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.42f))
+                                    .background(Color.Black.copy(alpha = 0.44f))
                             )
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
-                                    .padding(7.dp)
-                                    .size(22.dp)
-                                    .background(VaultColors.TextPrimary, CircleShape),
+                                    .padding(9.dp)
+                                    .size(24.dp)
+                                    .background(VaultColors.PopWhite, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "Selected",
-                                    tint = VaultColors.PitchBlack,
-                                    modifier = Modifier.size(14.dp)
+                                    tint = VaultColors.DarkInk,
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -1438,10 +1550,10 @@ private fun ShortsShelfBlock(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(68.dp)
+                                .height(74.dp)
                                 .background(
                                     Brush.verticalGradient(
-                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f))
                                     )
                                 )
                         )
@@ -1450,33 +1562,40 @@ private fun ShortsShelfBlock(
                                 Row(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(6.dp)
-                                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        .padding(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (short.isCarousel) VaultColors.PopMarigold
+                                            else VaultColors.PopIceBlue
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     if (short.isCarousel) {
                                         Icon(
                                             imageVector = Icons.Rounded.Collections,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = VaultColors.DarkInk,
                                             modifier = Modifier.size(10.dp)
                                         )
                                         Spacer(modifier = Modifier.width(3.dp))
                                         Text(
                                             text = "${short.slideCount}",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                                            color = Color.White
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            ),
+                                            color = VaultColors.DarkInk
                                         )
                                     } else {
                                         Text(
                                             text = "IMG",
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 fontSize = 9.sp,
-                                                fontWeight = FontWeight.SemiBold,
+                                                fontWeight = FontWeight.ExtraBold,
                                                 letterSpacing = 0.4.sp
                                             ),
-                                            color = Color.White
+                                            color = VaultColors.DarkInk
                                         )
                                     }
                                 }
@@ -1484,14 +1603,19 @@ private fun ShortsShelfBlock(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(6.dp)
-                                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        .padding(8.dp)
+                                        .clip(CircleShape)
+                                        .background(VaultColors.CharcoalDock.copy(alpha = 0.88f))
+                                        .border(1.dp, VaultColors.CharcoalStroke, CircleShape)
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
                                 ) {
                                     Text(
                                         text = FormatUtils.formatDuration(short.durationMs),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                                        color = Color.White
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = VaultColors.LightInk
                                     )
                                 }
                             }
@@ -1499,15 +1623,15 @@ private fun ShortsShelfBlock(
                         Text(
                             text = short.title.ifBlank { short.platform },
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 lineHeight = 15.sp
                             ),
-                            color = Color.White,
+                            color = VaultColors.LightInk,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
                         )
                     }
                 }
@@ -1537,20 +1661,27 @@ private fun PhotoFeedCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isSelected) Modifier.border(2.dp, Color.White.copy(alpha = 0.90f))
-                else Modifier
-            )
-            .combinedClickable(
+            .padding(horizontal = 16.dp)
+            .bounceCombinedClick(
+                pressedScale = 0.98f,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
+            .clip(VaultShapes.BentoCard)
+            .background(VaultColors.CharcoalCard)
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) VaultColors.PopWhite else VaultColors.CharcoalStrokeSubtle,
+                shape = VaultShapes.BentoCard
+            )
+            .padding(10.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(4f / 3f)
-                .background(Color(0xFF0E0E10))
+                .clip(VaultShapes.BentoInner)
+                .background(VaultColors.CharcoalDock)
         ) {
             if (slides.size > 1) {
                 HorizontalPager(
@@ -1586,21 +1717,21 @@ private fun PhotoFeedCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.42f))
+                        .background(Color.Black.copy(alpha = 0.44f))
                 )
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(10.dp)
-                        .size(24.dp)
-                        .background(VaultColors.TextPrimary, CircleShape),
+                        .size(26.dp)
+                        .background(VaultColors.PopWhite, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = "Selected",
-                        tint = VaultColors.PitchBlack,
-                        modifier = Modifier.size(15.dp)
+                        tint = VaultColors.DarkInk,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -1610,28 +1741,38 @@ private fun PhotoFeedCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                        .clip(CircleShape)
+                        .background(
+                            if (slides.size > 1) VaultColors.PopMarigold
+                            else VaultColors.PopIceBlue
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (slides.size > 1) {
                         Icon(
                             imageVector = Icons.Rounded.Collections,
                             contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
+                            tint = VaultColors.DarkInk,
+                            modifier = Modifier.size(11.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "${cardPagerState.currentPage + 1}/${slides.size}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                            color = Color.White
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = VaultColors.DarkInk
                         )
                     } else {
                         Text(
                             text = "IMG",
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                            color = Color.White
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = VaultColors.DarkInk
                         )
                     }
                 }
@@ -1642,7 +1783,7 @@ private fun PhotoFeedCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 10.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                        .background(VaultColors.CharcoalDock.copy(alpha = 0.72f), CircleShape)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1653,7 +1794,7 @@ private fun PhotoFeedCard(
                             modifier = Modifier
                                 .size(if (idx == activeDot) 6.dp else 5.dp)
                                 .background(
-                                    if (idx == activeDot) Color.White else Color.White.copy(alpha = 0.42f),
+                                    if (idx == activeDot) VaultColors.PopMarigold else Color.White.copy(alpha = 0.42f),
                                     CircleShape
                                 )
                         )
@@ -1665,14 +1806,14 @@ private fun PhotoFeedCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
+                .padding(start = 6.dp, end = 2.dp, top = 10.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = reel.title.ifBlank { "${reel.platform} photo" },
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = VaultColors.TextPrimary,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                    color = VaultColors.LightInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1680,7 +1821,7 @@ private fun PhotoFeedCard(
                     text = "${reel.platform} · $dateLabel" +
                         if (slides.size > 1) " · ${slides.size} slides" else "",
                     style = MaterialTheme.typography.bodySmall,
-                    color = VaultColors.TextSecondary,
+                    color = VaultColors.MutedInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1688,15 +1829,16 @@ private fun PhotoFeedCard(
             Box(
                 modifier = Modifier
                     .size(36.dp)
+                    .bounceClick(pressedScale = 0.90f, onClick = onMenuClick)
                     .clip(CircleShape)
-                    .clickable(onClick = onMenuClick),
+                    .background(VaultColors.CharcoalDock),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Options",
-                    tint = VaultColors.TextSecondary,
-                    modifier = Modifier.size(19.dp)
+                    tint = VaultColors.LightInk,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -1738,9 +1880,9 @@ private fun VaultBottomGrid(
         state = gridState,
         columns = GridCells.Fixed(columns.coerceIn(2, 4)),
         reverseLayout = true,
-        contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 108.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 110.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         items(
@@ -1754,7 +1896,8 @@ private fun VaultBottomGrid(
             Box(
                 modifier = Modifier
                     .aspectRatio(9f / 13f)
-                    .background(Color(0xFF0E0E10))
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(VaultColors.CharcoalCard)
                     .combinedClickable(
                         onClick = {
                             if (inSelectionMode) onToggleSelect(item.id)
@@ -1778,20 +1921,20 @@ private fun VaultBottomGrid(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.Black.copy(alpha = 0.45f))
-                            .border(2.dp, Color.White.copy(alpha = 0.90f))
+                            .border(2.dp, VaultColors.PopWhite, RoundedCornerShape(12.dp))
                     )
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(6.dp)
                             .size(22.dp)
-                            .background(VaultColors.TextPrimary, CircleShape),
+                            .background(VaultColors.PopWhite, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = VaultColors.PitchBlack,
+                            tint = VaultColors.DarkInk,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -1801,14 +1944,14 @@ private fun VaultBottomGrid(
                             .align(Alignment.TopEnd)
                             .padding(6.dp)
                             .size(18.dp)
-                            .background(Color.Black.copy(alpha = 0.58f), CircleShape),
+                            .background(VaultColors.PopSage, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = VaultColors.SavedCheck,
-                            modifier = Modifier.size(12.dp)
+                            tint = VaultColors.DarkInk,
+                            modifier = Modifier.size(11.dp)
                         )
                     }
                 }
@@ -1819,22 +1962,27 @@ private fun VaultBottomGrid(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(5.dp)
-                                .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(5.dp))
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                .clip(CircleShape)
+                                .background(VaultColors.CharcoalDock.copy(alpha = 0.86f))
+                                .border(1.dp, VaultColors.CharcoalStroke, CircleShape)
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(11.dp)
+                                tint = VaultColors.LightInk,
+                                modifier = Modifier.size(10.dp)
                             )
                             if (item.durationMs > 0L) {
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text(
                                     text = FormatUtils.formatDuration(item.durationMs),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                                    color = Color.White
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = VaultColors.LightInk
                                 )
                             }
                         }
@@ -1843,32 +1991,39 @@ private fun VaultBottomGrid(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(5.dp)
-                                .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(5.dp))
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                                .clip(CircleShape)
+                                .background(
+                                    if (item.isCarousel) VaultColors.PopMarigold
+                                    else VaultColors.PopIceBlue
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (item.isCarousel) {
                                 Icon(
                                     imageVector = Icons.Rounded.Collections,
                                     contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(10.dp)
+                                    tint = VaultColors.DarkInk,
+                                    modifier = Modifier.size(9.dp)
                                 )
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text(
                                     text = "${item.slideCount}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                                    color = Color.White
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = VaultColors.DarkInk
                                 )
                             } else {
                                 Text(
                                     text = "IMG",
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontSize = 9.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.ExtraBold,
                                         letterSpacing = 0.4.sp
                                     ),
-                                    color = Color.White
+                                    color = VaultColors.DarkInk
                                 )
                             }
                         }
@@ -1883,27 +2038,42 @@ private fun VaultBottomGrid(
 private fun FilterChipPill(
     label: String,
     selected: Boolean,
+    activeBg: Color,
+    activeFg: Color,
     onClick: () -> Unit
 ) {
     val config = LocalGlassConfig.current
+    val bg by animateColorAsState(
+        targetValue = if (selected) activeBg else VaultColors.CharcoalCard,
+        animationSpec = VaultMotion.colorSpring,
+        label = "primaryChipBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) activeFg else VaultColors.LightInk,
+        animationSpec = VaultMotion.colorSpring,
+        label = "primaryChipFg"
+    )
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
+            .bounceClick(pressedScale = 0.94f, haptic = true, onClick = onClick)
+            .clip(CircleShape)
+            .background(bg)
             .border(
                 width = 1.dp,
-                color = if (selected) config.specularBorderColor else config.defaultBorderColor,
-                shape = RoundedCornerShape(16.dp)
+                color = if (selected) Color.Transparent else config.defaultBorderColor,
+                shape = CircleShape
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) VaultColors.TextPrimary else VaultColors.TextSecondary
+            text = label.uppercase(),
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.5.sp
+            ),
+            color = fg
         )
     }
 }
@@ -1912,27 +2082,39 @@ private fun FilterChipPill(
 private fun SmallFilterChipPill(
     label: String,
     selected: Boolean,
+    activeBg: Color,
+    activeFg: Color,
     onClick: () -> Unit
 ) {
     val config = LocalGlassConfig.current
+    val bg by animateColorAsState(
+        targetValue = if (selected) activeBg else VaultColors.CharcoalCard,
+        animationSpec = VaultMotion.colorSpring,
+        label = "smallChipBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) activeFg else VaultColors.MutedInk,
+        animationSpec = VaultMotion.colorSpring,
+        label = "smallChipFg"
+    )
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
+            .bounceClick(pressedScale = 0.94f, onClick = onClick)
+            .clip(CircleShape)
+            .background(bg)
             .border(
                 width = 1.dp,
-                color = if (selected) config.specularBorderColor else config.defaultBorderColor,
-                shape = RoundedCornerShape(14.dp)
+                color = if (selected) Color.Transparent else config.defaultBorderColor,
+                shape = CircleShape
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) VaultColors.TextPrimary else VaultColors.TextSecondary
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = fg
         )
     }
 }
@@ -1941,13 +2123,13 @@ private fun SmallFilterChipPill(
 private fun BatchActionChip(
     icon: ImageVector,
     label: String,
-    tint: Color = VaultColors.TextPrimary,
+    tint: Color = VaultColors.LightInk,
     onClick: () -> Unit
 ) {
     Column(
         modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .bounceClick(pressedScale = 0.92f, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(

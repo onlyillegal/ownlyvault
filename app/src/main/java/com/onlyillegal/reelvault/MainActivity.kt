@@ -110,14 +110,30 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.random.Random
 
 private sealed interface SectionViewMode {
     data object Grid : SectionViewMode
     data class AllViewer(val startId: String) : SectionViewMode
-    data class ShuffledViewer(val seed: Long) : SectionViewMode
+    data class ShuffledViewer(
+        val shuffleSessionId: Long,
+        val shuffledIds: List<String>
+    ) : SectionViewMode
     data class VideoViewer(val startId: String) : SectionViewMode
     data class WatchVideo(val startId: String) : SectionViewMode
     data class PhotoViewer(val startId: String) : SectionViewMode
+}
+
+private fun buildShuffledVaultOrder(pool: List<ReelEntity>): List<String> {
+    if (pool.size <= 1) return pool.map { it.id }
+    val originalIds = pool.map { it.id }
+    var candidate = pool.shuffled(Random(System.nanoTime())).map { it.id }
+    var attempts = 0
+    while (candidate == originalIds && attempts < 5) {
+        candidate = pool.shuffled(Random(System.nanoTime())).map { it.id }
+        attempts++
+    }
+    return candidate
 }
 
 class MainActivity : FragmentActivity() {
@@ -258,16 +274,6 @@ class MainActivity : FragmentActivity() {
                 // Grid/Home-first navigation modes for Main Vault & Private sections
                 var sfwViewMode by remember { mutableStateOf<SectionViewMode>(SectionViewMode.Grid) }
                 var nsfwViewMode by remember { mutableStateOf<SectionViewMode>(SectionViewMode.Grid) }
-                var sfwShuffledIds by remember { mutableStateOf<List<String>>(emptyList()) }
-                var nsfwShuffledIds by remember { mutableStateOf<List<String>>(emptyList()) }
-                val sfwShuffledItems = remember(sfwShuffledIds, sfwAll) {
-                    val byId = sfwAll.filter { it.mediaType != MediaType.AUDIO }.associateBy { it.id }
-                    sfwShuffledIds.mapNotNull { byId[it] }
-                }
-                val nsfwShuffledItems = remember(nsfwShuffledIds, nsfwAll) {
-                    val byId = nsfwAll.filter { it.mediaType != MediaType.AUDIO }.associateBy { it.id }
-                    nsfwShuffledIds.mapNotNull { byId[it] }
-                }
                 var sfwFilter by remember { mutableStateOf(MediaFilter.ALL) }
                 var nsfwFilter by remember { mutableStateOf(MediaFilter.ALL) }
                 var isFullscreen by remember { mutableStateOf(false) }
@@ -976,8 +982,12 @@ class MainActivity : FragmentActivity() {
                                                 } else {
                                                     isFullscreen = false
                                                     isLandscapeFullscreen = false
-                                                    sfwShuffledIds = pool.shuffled().map { it.id }
-                                                    sfwViewMode = SectionViewMode.ShuffledViewer(System.currentTimeMillis())
+                                                    val sessionId = System.nanoTime()
+                                                    val shuffledIds = buildShuffledVaultOrder(pool)
+                                                    sfwViewMode = SectionViewMode.ShuffledViewer(
+                                                        shuffleSessionId = sessionId,
+                                                        shuffledIds = shuffledIds
+                                                    )
                                                 }
                                             },
                                             onToggleFavorite = ::toggleFavorite,
@@ -1000,30 +1010,37 @@ class MainActivity : FragmentActivity() {
                                     }
 
                                     is SectionViewMode.ShuffledViewer -> {
-                                        LaunchedEffect(sfwShuffledItems.isEmpty()) {
-                                            if (sfwShuffledItems.isEmpty()) {
+                                        val shuffledItems = remember(mode.shuffleSessionId, mode.shuffledIds, sfwAll) {
+                                            val byId = sfwAll
+                                                .filter { it.mediaType != MediaType.AUDIO }
+                                                .associateBy { it.id }
+                                            mode.shuffledIds.mapNotNull { byId[it] }
+                                        }
+                                        LaunchedEffect(shuffledItems.isEmpty()) {
+                                            if (shuffledItems.isEmpty()) {
                                                 sfwViewMode = SectionViewMode.Grid
                                             }
                                         }
-                                        key(mode.seed) {
+                                        key(mode.shuffleSessionId) {
                                             val shuffledPagerState = rememberPagerState(
-                                                initialPage = circularStartPage(0, sfwShuffledItems.size),
-                                                pageCount = { circularVirtualPageCount(sfwShuffledItems.size) }
+                                                initialPage = circularStartPage(0, shuffledItems.size),
+                                                pageCount = { circularVirtualPageCount(shuffledItems.size) }
                                             )
-                                            LaunchedEffect(sfwShuffledItems.size) {
-                                                if (sfwShuffledItems.size <= 1 && shuffledPagerState.currentPage != 0) {
+                                            LaunchedEffect(shuffledItems.size) {
+                                                if (shuffledItems.size <= 1 && shuffledPagerState.currentPage != 0) {
                                                     shuffledPagerState.scrollToPage(0)
                                                 }
                                             }
                                             VaultFeedScreen(
                                                 category = VaultCategory.SFW,
-                                                reels = sfwShuffledItems,
+                                                reels = shuffledItems,
                                                 pagerState = shuffledPagerState,
                                                 player = pooledPlayer,
                                                 isMuted = isMuted,
                                                 autoNext = settings.autoNext,
                                                 pinchToZoomEnabled = settings.pinchToZoomEnabled,
                                                 isActiveScreen = true,
+                                                sessionKey = "shuffle_${mode.shuffleSessionId}",
                                                 onToggleMute = {
                                                     isMuted = !isMuted
                                                     pooledPlayer.setMuted(isMuted)
@@ -1194,8 +1211,12 @@ class MainActivity : FragmentActivity() {
                                                     } else {
                                                         isFullscreen = false
                                                         isLandscapeFullscreen = false
-                                                        nsfwShuffledIds = pool.shuffled().map { it.id }
-                                                        nsfwViewMode = SectionViewMode.ShuffledViewer(System.currentTimeMillis())
+                                                        val sessionId = System.nanoTime()
+                                                        val shuffledIds = buildShuffledVaultOrder(pool)
+                                                        nsfwViewMode = SectionViewMode.ShuffledViewer(
+                                                            shuffleSessionId = sessionId,
+                                                            shuffledIds = shuffledIds
+                                                        )
                                                     }
                                                 },
                                                 onToggleFavorite = ::toggleFavorite,
@@ -1218,30 +1239,37 @@ class MainActivity : FragmentActivity() {
                                         }
 
                                         is SectionViewMode.ShuffledViewer -> {
-                                            LaunchedEffect(nsfwShuffledItems.isEmpty()) {
-                                                if (nsfwShuffledItems.isEmpty()) {
+                                            val shuffledItems = remember(mode.shuffleSessionId, mode.shuffledIds, nsfwAll) {
+                                                val byId = nsfwAll
+                                                    .filter { it.mediaType != MediaType.AUDIO }
+                                                    .associateBy { it.id }
+                                                mode.shuffledIds.mapNotNull { byId[it] }
+                                            }
+                                            LaunchedEffect(shuffledItems.isEmpty()) {
+                                                if (shuffledItems.isEmpty()) {
                                                     nsfwViewMode = SectionViewMode.Grid
                                                 }
                                             }
-                                            key(mode.seed) {
+                                            key(mode.shuffleSessionId) {
                                                 val shuffledPagerState = rememberPagerState(
-                                                    initialPage = circularStartPage(0, nsfwShuffledItems.size),
-                                                    pageCount = { circularVirtualPageCount(nsfwShuffledItems.size) }
+                                                    initialPage = circularStartPage(0, shuffledItems.size),
+                                                    pageCount = { circularVirtualPageCount(shuffledItems.size) }
                                                 )
-                                                LaunchedEffect(nsfwShuffledItems.size) {
-                                                    if (nsfwShuffledItems.size <= 1 && shuffledPagerState.currentPage != 0) {
+                                                LaunchedEffect(shuffledItems.size) {
+                                                    if (shuffledItems.size <= 1 && shuffledPagerState.currentPage != 0) {
                                                         shuffledPagerState.scrollToPage(0)
                                                     }
                                                 }
                                                 VaultFeedScreen(
                                                     category = VaultCategory.NSFW,
-                                                    reels = nsfwShuffledItems,
+                                                    reels = shuffledItems,
                                                     pagerState = shuffledPagerState,
                                                     player = pooledPlayer,
                                                     isMuted = isMuted,
                                                     autoNext = settings.autoNext,
                                                     pinchToZoomEnabled = settings.pinchToZoomEnabled,
                                                     isActiveScreen = true,
+                                                    sessionKey = "shuffle_${mode.shuffleSessionId}",
                                                     onToggleMute = {
                                                         isMuted = !isMuted
                                                         pooledPlayer.setMuted(isMuted)

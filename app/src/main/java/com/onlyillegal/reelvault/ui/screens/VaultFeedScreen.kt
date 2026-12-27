@@ -153,6 +153,7 @@ fun VaultFeedScreen(
     onMarkWatched: (ReelEntity) -> Unit,
     onCopyLink: (String) -> Unit,
     onLoadMore: () -> Unit = {},
+    sessionKey: String = "",
     onNsfwExportConfirmChange: (Boolean) -> Unit
 ) {
     val config = LocalGlassConfig.current
@@ -332,7 +333,11 @@ fun VaultFeedScreen(
             key = { page ->
                 val realIndex = circularRealIndex(page, reels.size)
                 val id = reels.getOrNull(realIndex)?.id ?: "reel_$realIndex"
-                "${id}_$page"
+                if (sessionKey.isNotBlank()) {
+                    "${sessionKey}_${realIndex}_${id}_$page"
+                } else {
+                    "${id}_$page"
+                }
             }
         ) { page ->
             val realIndex = circularRealIndex(page, reels.size)
@@ -417,7 +422,10 @@ fun VaultFeedScreen(
                             state = carouselState,
                             userScrollEnabled = zoomScale <= 1.02f,
                             modifier = Modifier.fillMaxSize(),
-                            key = { sIdx -> "${item.id}_slide_$sIdx" }
+                            key = { sIdx ->
+                                if (sessionKey.isNotBlank()) "${sessionKey}_${item.id}_slide_$sIdx"
+                                else "${item.id}_slide_$sIdx"
+                            }
                         ) { sIdx ->
                             val path = slidePaths.getOrNull(sIdx) ?: return@HorizontalPager
                             val isVideoSlide = File(path).extension.lowercase() in videoSlideExts

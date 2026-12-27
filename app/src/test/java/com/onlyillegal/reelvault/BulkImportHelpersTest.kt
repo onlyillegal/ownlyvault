@@ -55,6 +55,60 @@ class BulkImportHelpersTest {
     }
 
     @Test
+    fun buildsRedditRssUrlsAndExtractsPostPermalinks() {
+        assertEquals(
+            "https://old.reddit.com/r/aww/hot.rss?limit=30",
+            BulkImportHelpers.buildRedditRssUrl("r/aww", RedditSort.HOT, itemCount = 10, videosOnly = true)
+        )
+        assertEquals(
+            "https://www.reddit.com/r/pics/top.rss?t=week&limit=25",
+            BulkImportHelpers.buildRedditRssUrl(
+                "pics",
+                RedditSort.TOP_WEEK,
+                itemCount = 5,
+                videosOnly = false,
+                host = "www.reddit.com"
+            )
+        )
+        assertEquals(
+            "https://old.reddit.com/r/funny/top.rss?t=month&limit=60",
+            BulkImportHelpers.buildRedditRssUrl("r/funny", RedditSort.TOP_MONTH, itemCount = 20, videosOnly = true)
+        )
+        assertEquals(
+            "https://old.reddit.com/r/gifs/new.rss?limit=25",
+            BulkImportHelpers.buildRedditRssUrl("r/gifs", RedditSort.NEW, itemCount = 10, videosOnly = false)
+        )
+
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <link href="https://www.reddit.com/r/aww/"/>
+              <entry>
+                <author><uri>https://www.reddit.com/user/someone</uri></author>
+                <link href="https://www.reddit.com/r/aww/comments/1abcde/first_post/?utm_source=rss" />
+              </entry>
+              <entry>
+                <link rel="alternate" href='https://old.reddit.com/r/aww/comments/2fghij/second_post/'/>
+              </entry>
+              <entry>
+                <link href="https://www.reddit.com/r/aww/comments/1abcde/duplicate_slug/" />
+              </entry>
+              <entry>
+                <link href="https://www.reddit.com/r/aww/comments/3klmno/third_post/" />
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "https://www.reddit.com/r/aww/comments/1abcde/first_post/",
+                "https://old.reddit.com/r/aww/comments/2fghij/second_post/"
+            ),
+            BulkImportHelpers.parseRedditRssPermalinks(atomXml, itemCount = 2)
+        )
+    }
+
+    @Test
     fun normalizesYouTubeHandlesChannelsAndPlaylists() {
         assertEquals(
             "https://www.youtube.com/@veritasium/videos",
@@ -117,6 +171,26 @@ class BulkImportHelpersTest {
         assertEquals(
             "No new items for Music (skipped 5 duplicates)",
             BulkImportHelpers.buildSummaryMessage(0, 5, VaultCategory.MUSIC)
+        )
+        assertEquals(
+            "Could not load items for Private (r/foo: HTTP 403)",
+            BulkImportHelpers.buildSummaryMessage(
+                addedCount = 0,
+                skippedCount = 0,
+                targetCategory = VaultCategory.NSFW,
+                failedSources = 1,
+                failureDetails = listOf("r/foo: HTTP 403")
+            )
+        )
+        assertEquals(
+            "Added 5 new items to Vault · r/foo: HTML block",
+            BulkImportHelpers.buildSummaryMessage(
+                addedCount = 5,
+                skippedCount = 0,
+                targetCategory = VaultCategory.SFW,
+                failedSources = 1,
+                failureDetails = listOf("r/foo: HTML block")
+            )
         )
         assertEquals(
             "3 Reddit · 2 YouTube",

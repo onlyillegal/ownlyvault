@@ -80,6 +80,52 @@ object BulkImportHelpers {
         return if (cleanAfter != null) "$base&after=$cleanAfter" else base
     }
 
+    fun buildRedditRssUrl(
+        handleOrUrl: String,
+        sort: RedditSort,
+        itemCount: Int,
+        videosOnly: Boolean,
+        host: String = RedditFallbackHelpers.OLD_REDDIT_HOST
+    ): String? {
+        val sub = normalizeRedditSubreddit(handleOrUrl) ?: return null
+        val limit = redditFetchLimit(itemCount, videosOnly)
+        return when (sort) {
+            RedditSort.HOT -> "https://$host/r/$sub/hot.rss?limit=$limit"
+            RedditSort.TOP_WEEK -> "https://$host/r/$sub/top.rss?t=week&limit=$limit"
+            RedditSort.TOP_MONTH -> "https://$host/r/$sub/top.rss?t=month&limit=$limit"
+            RedditSort.NEW -> "https://$host/r/$sub/new.rss?limit=$limit"
+        }
+    }
+
+    private val RSS_ENTRY_REGEX = Regex("""<entry\b[^>]*>(.*?)</entry>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val RSS_LINK_HREF_REGEX = Regex("""<link\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Extracts unique Reddit post permalinks from Atom XML `<entry>` `<link href="..."/>` elements.
+     * Kept pure-Kotlin (no Android XML parser) so JVM unit tests run cleanly.
+     */
+    fun parseRedditRssPermalinks(xmlBody: String, itemCount: Int): List<String> {
+        if (xmlBody.isBlank()) return emptyList()
+        val cap = itemCount.coerceIn(MIN_ITEM_COUNT, MAX_ITEM_COUNT)
+        val out = LinkedHashSet<String>()
+        for (entryMatch in RSS_ENTRY_REGEX.findAll(xmlBody)) {
+            if (out.size >= cap) break
+            val entryXml = entryMatch.groupValues[1]
+            for (linkMatch in RSS_LINK_HREF_REGEX.findAll(entryXml)) {
+                val rawHref = RedditFallbackHelpers.unescapeHtmlAndJson(linkMatch.groupValues[1]).trim()
+                val lower = rawHref.lowercase()
+                if (lower.contains("reddit.com/") && lower.contains("/comments/")) {
+                    val normalized = normalizeRedditPermalink(rawHref)
+                    if (normalized != null) {
+                        out.add(normalized)
+                        break
+                    }
+                }
+            }
+        }
+        return out.toList()
+    }
+
     fun normalizeRedditPermalink(rawPermalink: String?): String? {
         val clean = rawPermalink?.trim()?.substringBefore('?')?.substringBefore('#') ?: return null
         if (clean.isEmpty()) return null
@@ -224,16 +270,29 @@ object BulkImportHelpers {
         addedCount: Int,
         skippedCount: Int,
         targetCategory: VaultCategory,
-        failedSources: Int = 0
+        failedSources: Int = 0,
+        failureDetails: List<String> = emptyList()
     ): String {
         val vault = targetVaultLabel(targetCategory)
         val itemWord = if (addedCount == 1) "item" else "items"
         val dupWord = if (skippedCount == 1) "duplicate" else "duplicates"
+        val cleanDetails = failureDetails
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val failureText = when {
+            cleanDetails.isNotEmpty() -> {
+                val shown = cleanDetails.take(3).joinToString("; ")
+                val more = if (cleanDetails.size > 3) " +${cleanDetails.size - 3} more" else ""
+                "$shown$more"
+            }
+            failedSources > 0 -> "$failedSources source${if (failedSources == 1) "" else "s"} failed"
+            else -> ""
+        }
         val base = when {
             addedCount == 0 && skippedCount > 0 ->
                 "No new items for $vault (skipped $skippedCount $dupWord)"
             addedCount == 0 && failedSources > 0 ->
-                "Could not load items for $vault ($failedSources source${if (failedSources == 1) "" else "s"} failed)"
+                "Could not load items for $vault ($failureText)"
             addedCount == 0 ->
                 "No matching items found for $vault"
             skippedCount > 0 ->
@@ -241,8 +300,8 @@ object BulkImportHelpers {
             else ->
                 "Added $addedCount new $itemWord to $vault"
         }
-        return if (addedCount > 0 && failedSources > 0) {
-            "$base · $failedSources source${if (failedSources == 1) "" else "s"} failed"
+        return if ((addedCount > 0 || skippedCount > 0) && failedSources > 0 && failureText.isNotEmpty()) {
+            "$base · $failureText"
         } else {
             base
         }

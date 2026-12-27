@@ -124,11 +124,14 @@ class BulkImportWorker(
 
             val settings = runCatching { app.preferences.settingsFlow.first() }.getOrNull()
             val allowCookies = settings?.cookiesEnabled == true && app.secureCookieStore.hasCookies()
+            // Reddit bulk import always reads saved reddit.com cookies by default (falling back to anonymous over18=1).
+            val savedRedditCookiesText = runCatching { app.secureCookieStore.getCookies() }.getOrNull()
 
             var addedCount = 0
             var skippedCount = 0
             var failedSources = 0
             var succeededSources = 0
+            val failureDetails = mutableListOf<String>()
             val now = System.currentTimeMillis()
 
             for ((index, source) in sources.withIndex()) {
@@ -155,7 +158,7 @@ class BulkImportWorker(
                 )
 
                 val fetchedUrls: kotlin.Result<List<String>> = when (source.platform) {
-                    BulkPlatform.REDDIT -> fetchRedditSourceUrls(source)
+                    BulkPlatform.REDDIT -> fetchRedditSourceUrls(source, savedRedditCookiesText)
                     BulkPlatform.YOUTUBE -> fetchYouTubeSourceUrls(
                         app = app,
                         source = source,
@@ -190,8 +193,9 @@ class BulkImportWorker(
                         }
                         presetDao.updateSourceLastLoaded(source.id, now)
                     },
-                    onFailure = {
+                    onFailure = { err ->
                         failedSources++
+                        failureDetails.add("$sourceLabel: ${sanitizeErrorReason(err)}")
                     }
                 )
 
@@ -209,7 +213,8 @@ class BulkImportWorker(
                 addedCount = addedCount,
                 skippedCount = skippedCount,
                 targetCategory = preset.targetCategory,
-                failedSources = failedSources
+                failedSources = failedSources,
+                failureDetails = failureDetails
             )
 
             postNotificationSafe(
@@ -228,6 +233,7 @@ class BulkImportWorker(
                     KEY_PRESET_ID to presetId,
                     KEY_SOURCE_ID to sourceId,
                     KEY_RESULT_SUMMARY to summary,
+                    KEY_FAILURE_DETAILS to failureDetails.joinToString("; ").take(500),
                     KEY_ADDED_COUNT to addedCount,
                     KEY_SKIPPED_COUNT to skippedCount,
                     KEY_FAILED_SOURCES to failedSources
@@ -238,7 +244,15 @@ class BulkImportWorker(
         }
     }
 
-    private suspend fun fetchRedditSourceUrls(source: BulkSourceEntity): kotlin.Result<List<String>> = runCatching {
+    private sealed interface FetchOutcome {
+        data class Ok(val body: String) : FetchOutcome
+        data class Err(val reason: String) : FetchOutcome
+    }
+
+    private suspend fun fetchRedditSourceUrls(
+        source: BulkSourceEntity,
+        savedCookiesText: String?
+    ): kotlin.Result<List<String>> = runCatching {
         val sort = RedditSort.fromString(source.redditSort)
         val targetCount = source.itemCount.coerceIn(
             BulkImportHelpers.MIN_ITEM_COUNT,
@@ -247,38 +261,70 @@ class BulkImportWorker(
         val collected = LinkedHashSet<String>()
         var afterToken: String? = null
         var pagesFetched = 0
+        var lastJsonError: String? = null
 
+        // Steps (a) & (b): old.reddit.com/.json -> www.reddit.com/.json (with saved cookies, then anon over18=1 fallback)
         while (collected.size < targetCount && pagesFetched < MAX_REDDIT_PAGES) {
-            val jsonBody = requestRedditListingJson(
+            val jsonOutcome = requestRedditListingJson(
                 handleOrUrl = source.handleOrUrl,
                 sort = sort,
                 itemCount = targetCount,
                 videosOnly = source.redditVideosOnly,
-                afterToken = afterToken
-            ) ?: if (pagesFetched == 0) {
-                throw IllegalStateException("Could not load ${source.displayName}")
-            } else {
+                afterToken = afterToken,
+                savedCookiesText = savedCookiesText
+            )
+
+            val parsedPage = when (jsonOutcome) {
+                is FetchOutcome.Ok -> parseRedditListingPage(
+                    jsonBody = jsonOutcome.body,
+                    videosOnly = source.redditVideosOnly
+                )
+                is FetchOutcome.Err -> {
+                    lastJsonError = jsonOutcome.reason
+                    null
+                }
+            }
+
+            if (parsedPage == null) {
+                if (jsonOutcome is FetchOutcome.Ok) {
+                    lastJsonError = "JSON parse error"
+                }
                 break
             }
 
-            val page = parseRedditListingPage(
-                jsonBody = jsonBody,
-                videosOnly = source.redditVideosOnly
-            )
-            for (permalink in page.permalinks) {
+            for (permalink in parsedPage.permalinks) {
                 collected.add(permalink)
                 if (collected.size >= targetCount) break
             }
 
             pagesFetched++
-            afterToken = page.afterToken
+            afterToken = parsedPage.afterToken
             if (afterToken.isNullOrBlank()) break
             if (collected.size < targetCount) {
                 delay(350L)
             }
         }
 
-        collected.toList()
+        if (pagesFetched > 0) {
+            return@runCatching collected.toList()
+        }
+
+        // Steps (c) & (d): old.reddit.com/.rss -> www.reddit.com/.rss fallback
+        val rssOutcome = requestRedditRssPermalinks(
+            handleOrUrl = source.handleOrUrl,
+            sort = sort,
+            itemCount = targetCount,
+            videosOnly = source.redditVideosOnly,
+            savedCookiesText = savedCookiesText
+        )
+        rssOutcome.fold(
+            onSuccess = { urls -> urls },
+            onFailure = { rssErr ->
+                val reason = lastJsonError?.takeIf { it.isNotBlank() }
+                    ?: sanitizeErrorReason(rssErr)
+                throw IllegalStateException(reason)
+            }
+        )
     }
 
     private fun requestRedditListingJson(
@@ -286,9 +332,11 @@ class BulkImportWorker(
         sort: RedditSort,
         itemCount: Int,
         videosOnly: Boolean,
-        afterToken: String?
-    ): String? {
+        afterToken: String?,
+        savedCookiesText: String?
+    ): FetchOutcome {
         val hosts = listOf(RedditFallbackHelpers.OLD_REDDIT_HOST, "www.reddit.com")
+        val errors = mutableListOf<String>()
         for (host in hosts) {
             val endpoint = BulkImportHelpers.buildRedditListingUrl(
                 handleOrUrl = handleOrUrl,
@@ -297,26 +345,163 @@ class BulkImportWorker(
                 videosOnly = videosOnly,
                 host = host,
                 afterToken = afterToken
-            ) ?: return null
+            ) ?: return FetchOutcome.Err("Invalid subreddit")
 
-            val request = Request.Builder()
-                .url(endpoint)
-                .header("User-Agent", RedditFallbackHelpers.REDDIT_API_USER_AGENT)
-                .header("Accept", "application/json")
-                .header("Cookie", "over18=1")
-                .build()
-
-            val body = runCatching {
-                httpClient.newCall(request).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val text = resp.body?.string().orEmpty()
-                    if (RedditFallbackHelpers.isRedditJsonPayload(text)) text else null
-                }
-            }.getOrNull()
-
-            if (body != null) return body
+            val outcome = executeRedditGetWithCookieFallback(
+                endpoint = endpoint,
+                host = host,
+                acceptHeader = "application/json",
+                savedCookiesText = savedCookiesText,
+                isRss = false
+            )
+            if (outcome is FetchOutcome.Ok) return outcome
+            if (outcome is FetchOutcome.Err) errors.add(outcome.reason)
         }
-        return null
+        return FetchOutcome.Err(errors.firstOrNull() ?: "JSON unavailable")
+    }
+
+    private fun requestRedditRssPermalinks(
+        handleOrUrl: String,
+        sort: RedditSort,
+        itemCount: Int,
+        videosOnly: Boolean,
+        savedCookiesText: String?
+    ): kotlin.Result<List<String>> {
+        val hosts = listOf(RedditFallbackHelpers.OLD_REDDIT_HOST, "www.reddit.com")
+        val errors = mutableListOf<String>()
+        for (host in hosts) {
+            val endpoint = BulkImportHelpers.buildRedditRssUrl(
+                handleOrUrl = handleOrUrl,
+                sort = sort,
+                itemCount = itemCount,
+                videosOnly = videosOnly,
+                host = host
+            ) ?: return kotlin.Result.failure(IllegalArgumentException("Invalid subreddit"))
+
+            val outcome = executeRedditGetWithCookieFallback(
+                endpoint = endpoint,
+                host = host,
+                acceptHeader = "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+                savedCookiesText = savedCookiesText,
+                isRss = true
+            )
+            when (outcome) {
+                is FetchOutcome.Ok -> {
+                    val links = BulkImportHelpers.parseRedditRssPermalinks(outcome.body, itemCount)
+                    if (links.isNotEmpty()) {
+                        return kotlin.Result.success(links)
+                    }
+                    errors.add("RSS parse error")
+                }
+                is FetchOutcome.Err -> {
+                    errors.add(outcome.reason)
+                }
+            }
+        }
+        return kotlin.Result.failure(IllegalStateException(errors.firstOrNull() ?: "RSS unavailable"))
+    }
+
+    private fun executeRedditGetWithCookieFallback(
+        endpoint: String,
+        host: String,
+        acceptHeader: String,
+        savedCookiesText: String?,
+        isRss: Boolean
+    ): FetchOutcome {
+        val hasSavedHostCookies = !savedCookiesText.isNullOrBlank() &&
+            RedditFallbackHelpers.parseNetscapeCookiesForHost(savedCookiesText, host).isNotEmpty()
+
+        if (hasSavedHostCookies) {
+            val authCookieHeader = RedditFallbackHelpers.buildRedditCookieHeader(savedCookiesText, host)
+            val authOutcome = executeRedditSingleGet(endpoint, acceptHeader, authCookieHeader, isRss)
+            if (authOutcome is FetchOutcome.Ok) return authOutcome
+
+            // Fall back once to anonymous with over18=1 if cookie-authenticated request returned 401/403 or failed
+            val anonOutcome = executeRedditSingleGet(endpoint, acceptHeader, "over18=1", isRss)
+            return if (anonOutcome is FetchOutcome.Ok) anonOutcome else authOutcome
+        }
+
+        return executeRedditSingleGet(endpoint, acceptHeader, "over18=1", isRss)
+    }
+
+    private fun executeRedditSingleGet(
+        endpoint: String,
+        acceptHeader: String,
+        cookieHeader: String,
+        isRss: Boolean
+    ): FetchOutcome {
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("User-Agent", RedditFallbackHelpers.REDDIT_API_USER_AGENT)
+            .header("Accept", acceptHeader)
+            .header("Cookie", cookieHeader)
+            .build()
+
+        return try {
+            httpClient.newCall(request).execute().use { resp ->
+                val code = resp.code
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@use FetchOutcome.Err("HTTP $code")
+                }
+                val lowerStart = text.take(1500).trimStart().lowercase()
+                val looksLikeHtml = contentType.contains("text/html") ||
+                    lowerStart.startsWith("<!doctype") ||
+                    lowerStart.startsWith("<html") ||
+                    lowerStart.contains("blocked by network security") ||
+                    lowerStart.contains("whoa there, pardner") ||
+                    lowerStart.contains("prove your humanity") ||
+                    lowerStart.contains("unable to access")
+                if (looksLikeHtml) {
+                    return@use FetchOutcome.Err("HTML block")
+                }
+                if (isRss) {
+                    val looksLikeXml = lowerStart.startsWith("<?xml") ||
+                        lowerStart.contains("<feed") ||
+                        lowerStart.contains("<entry")
+                    if (looksLikeXml) FetchOutcome.Ok(text) else FetchOutcome.Err("RSS parse error")
+                } else {
+                    if (RedditFallbackHelpers.isRedditJsonPayload(text)) {
+                        FetchOutcome.Ok(text)
+                    } else {
+                        FetchOutcome.Err("JSON parse error")
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            FetchOutcome.Err(sanitizeErrorReason(t))
+        }
+    }
+
+    private fun sanitizeErrorReason(err: Throwable?): String {
+        if (err == null) return "Unknown error"
+        val rawMsg = err.message.orEmpty()
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (rawMsg.isEmpty()) return err.javaClass.simpleName
+        val lower = rawMsg.lowercase()
+        if (lower.contains("<html") || lower.contains("<!doctype")) {
+            return "HTML block"
+        }
+        val stripped = rawMsg.replace(Regex("""<[^>]*>"""), "").trim()
+        val finalMsg = stripped.ifEmpty { err.javaClass.simpleName }
+        // Keep concise messages (e.g. "HTTP 403", "HTML block", "JSON parse error") directly; prefix unexpected exceptions with class name
+        return if (finalMsg.startsWith("HTTP ", true) ||
+            finalMsg == "HTML block" ||
+            finalMsg == "JSON parse error" ||
+            finalMsg == "RSS parse error" ||
+            finalMsg == "Invalid subreddit"
+        ) {
+            finalMsg
+        } else {
+            val shortMsg = finalMsg.take(64)
+            if (err is IllegalStateException || err is IllegalArgumentException) {
+                shortMsg
+            } else {
+                "${err.javaClass.simpleName}: $shortMsg"
+            }
+        }
     }
 
     private data class RedditPage(
@@ -324,10 +509,9 @@ class BulkImportWorker(
         val afterToken: String?
     )
 
-    private fun parseRedditListingPage(jsonBody: String, videosOnly: Boolean): RedditPage {
-        val root = runCatching { JSONObject(jsonBody) }.getOrNull()
-            ?: return RedditPage(emptyList(), null)
-        val dataObj = root.optJSONObject("data") ?: return RedditPage(emptyList(), null)
+    private fun parseRedditListingPage(jsonBody: String, videosOnly: Boolean): RedditPage? {
+        val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return null
+        val dataObj = root.optJSONObject("data") ?: return null
         val afterToken = dataObj.optString("after")
             .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         val children = dataObj.optJSONArray("children") ?: return RedditPage(emptyList(), afterToken)
@@ -556,6 +740,7 @@ class BulkImportWorker(
         const val KEY_SOURCE_ID = "source_id"
         const val KEY_PROGRESS_TEXT = "progress_text"
         const val KEY_RESULT_SUMMARY = "result_summary"
+        const val KEY_FAILURE_DETAILS = "failure_details"
         const val KEY_ADDED_COUNT = "added_count"
         const val KEY_SKIPPED_COUNT = "skipped_count"
         const val KEY_FAILED_SOURCES = "failed_sources"

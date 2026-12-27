@@ -98,6 +98,7 @@ fun AddScreen(
     tasks: List<DownloadTaskEntity>,
     onEnqueue: (url: String, category: VaultCategory) -> Unit,
     onEnqueueGallery: (url: String) -> Unit = {},
+    onOpenBulkImport: () -> Unit = {},
     onOpenBrowser: () -> Unit,
     onOpenYouTube: () -> Unit = {},
     onRetry: (DownloadTaskEntity) -> Unit,

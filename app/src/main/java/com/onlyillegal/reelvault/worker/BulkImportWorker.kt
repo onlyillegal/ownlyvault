@@ -17,6 +17,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.onlyillegal.reelvault.MainActivity
 import com.onlyillegal.reelvault.ReelVaultApp

@@ -146,6 +146,7 @@ class MainActivity : FragmentActivity() {
         val reelDao = app.database.reelDao()
         val playlistDao = app.database.playlistDao()
         val taskDao = app.database.downloadTaskDao()
+        val bulkPresetDao = app.database.bulkPresetDao()
         val storage = app.storageManager
         val prefs = app.preferences
         val scheduler = app.downloadScheduler
@@ -170,6 +171,8 @@ class MainActivity : FragmentActivity() {
                 val sfwCrossRefs by playlistDao.observeCrossRefsByCategory(VaultCategory.SFW).collectAsState(emptyList())
                 val nsfwCrossRefs by playlistDao.observeCrossRefsByCategory(VaultCategory.NSFW).collectAsState(emptyList())
                 val musicCrossRefs by playlistDao.observeCrossRefsByCategory(VaultCategory.MUSIC).collectAsState(emptyList())
+                val bulkPresets by bulkPresetDao.observeAllPresets().collectAsState(emptyList())
+                val bulkSources by bulkPresetDao.observeAllSources().collectAsState(emptyList())
                 val downloadTasks by taskDao.observeActiveAndFailed().collectAsState(emptyList())
                 val settings by prefs.settingsFlow.collectAsState(VaultSettings())
                 var restoreSummaryResult by remember { mutableStateOf<BackupRestoreResult?>(null) }
@@ -792,36 +795,104 @@ class MainActivity : FragmentActivity() {
                         ) { currentTab ->
                         when (currentTab) {
                             VaultTab.ADD -> {
-                                AddScreen(
-                                    tasks = downloadTasks,
-                                    onEnqueue = { url, category ->
-                                        scheduler.enqueue(
-                                            rawUrl = url,
-                                            category = category,
-                                            onMessage = ::showToast
-                                        )
-                                    },
-                                    onEnqueueGallery = { url ->
-                                        scheduler.enqueue(
-                                            rawUrl = url,
-                                            category = VaultCategory.SFW,
-                                            exportToGalleryOnly = true,
-                                            onMessage = ::showToast
-                                        )
-                                    },
-                                    onOpenBrowser = {
-                                        showBrowserYoutubeMode = false
-                                        showInAppBrowser = true
-                                    },
-                                    onOpenYouTube = {
-                                        showBrowserYoutubeMode = true
-                                        showInAppBrowser = true
-                                    },
-                                    onRetry = { scheduler.retry(it) },
-                                    onDismiss = { scheduler.cancel(it) },
-                                    onShowMessage = ::showToast,
-                                    onImportPack = ::importPackItems
-                                )
+                                if (showBulkImport) {
+                                    BulkImportScreen(
+                                        presets = bulkPresets,
+                                        allSources = bulkSources,
+                                        onBackToAdd = { showBulkImport = false },
+                                        onCreatePreset = { name, category ->
+                                            scope.launch {
+                                                bulkPresetDao.insertPreset(
+                                                    BulkPresetEntity(
+                                                        name = name,
+                                                        targetCategory = category,
+                                                        createdAt = System.currentTimeMillis()
+                                                    )
+                                                )
+                                                showToast("Preset \"$name\" created")
+                                            }
+                                        },
+                                        onUpdatePreset = { id, name, category ->
+                                            scope.launch {
+                                                bulkPresetDao.updatePresetNameAndCategory(id, name, category)
+                                                showToast("Preset updated")
+                                            }
+                                        },
+                                        onUpdatePresetCategory = { id, category ->
+                                            scope.launch {
+                                                bulkPresetDao.updatePresetTargetCategory(id, category)
+                                            }
+                                        },
+                                        onDeletePreset = { id ->
+                                            scope.launch {
+                                                bulkPresetDao.deletePresetById(id)
+                                                showToast("Preset deleted")
+                                            }
+                                        },
+                                        onCreateSource = { presetId, platform, handleOrUrl, displayName, itemCount, redditSort, redditVideosOnly ->
+                                            scope.launch {
+                                                bulkPresetDao.insertSource(
+                                                    BulkSourceEntity(
+                                                        presetId = presetId,
+                                                        platform = platform,
+                                                        handleOrUrl = handleOrUrl,
+                                                        displayName = displayName,
+                                                        itemCount = itemCount,
+                                                        redditSort = redditSort.name,
+                                                        redditVideosOnly = redditVideosOnly,
+                                                        createdAt = System.currentTimeMillis()
+                                                    )
+                                                )
+                                                showToast("Added $displayName")
+                                            }
+                                        },
+                                        onUpdateSource = { source ->
+                                            scope.launch {
+                                                bulkPresetDao.updateSource(source)
+                                                showToast("Source updated")
+                                            }
+                                        },
+                                        onDeleteSource = { id ->
+                                            scope.launch {
+                                                bulkPresetDao.deleteSourceById(id)
+                                                showToast("Source removed")
+                                            }
+                                        },
+                                        onShowMessage = ::showToast
+                                    )
+                                } else {
+                                    AddScreen(
+                                        tasks = downloadTasks,
+                                        onEnqueue = { url, category ->
+                                            scheduler.enqueue(
+                                                rawUrl = url,
+                                                category = category,
+                                                onMessage = ::showToast
+                                            )
+                                        },
+                                        onEnqueueGallery = { url ->
+                                            scheduler.enqueue(
+                                                rawUrl = url,
+                                                category = VaultCategory.SFW,
+                                                exportToGalleryOnly = true,
+                                                onMessage = ::showToast
+                                            )
+                                        },
+                                        onOpenBulkImport = { showBulkImport = true },
+                                        onOpenBrowser = {
+                                            showBrowserYoutubeMode = false
+                                            showInAppBrowser = true
+                                        },
+                                        onOpenYouTube = {
+                                            showBrowserYoutubeMode = true
+                                            showInAppBrowser = true
+                                        },
+                                        onRetry = { scheduler.retry(it) },
+                                        onDismiss = { scheduler.cancel(it) },
+                                        onShowMessage = ::showToast,
+                                        onImportPack = ::importPackItems
+                                    )
+                                }
                             }
 
                             VaultTab.MUSIC -> {

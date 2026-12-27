@@ -431,6 +431,7 @@ fun BulkImportScreen(
             title = "Remove ${source.displayName}?",
             message = "Already downloaded items stay safe in your vault.",
             confirmLabel = "Remove",
+            isDestructive = true,
             onCancel = { deletingSource = null },
             onConfirm = {
                 val id = source.id

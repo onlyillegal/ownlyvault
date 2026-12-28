@@ -517,6 +517,9 @@ class MainActivity : FragmentActivity() {
                         storage.deleteClipFiles(entity)
                         playlistDao.removeReelFromAllPlaylists(entity.id)
                         reelDao.delete(entity)
+                        if (entity.sourceUrl.isNotBlank()) {
+                            taskDao.deleteByUrl(entity.sourceUrl)
+                        }
                         if (entity.mediaType == MediaType.PHOTO) {
                             if (activeTab == VaultTab.SFW && sfwPhotos.size <= 1) {
                                 sfwViewMode = SectionViewMode.Grid
@@ -540,6 +543,10 @@ class MainActivity : FragmentActivity() {
                         val ids = items.map { it.id }
                         playlistDao.removeReelsFromAllPlaylists(ids)
                         reelDao.deleteByIds(ids)
+                        val urls = items.mapNotNull { it.sourceUrl.takeIf(String::isNotBlank) }.distinct()
+                        urls.chunked(500).forEach { chunk ->
+                            taskDao.deleteByUrls(chunk)
+                        }
                         showToast("Deleted ${items.size} items")
                     }
                 }
@@ -556,6 +563,10 @@ class MainActivity : FragmentActivity() {
                         playlistDao.deleteCrossRefsByCategory(category)
                         playlistDao.deletePlaylistsByCategory(category)
                         reelDao.deleteByCategory(category)
+                        val urls = items.mapNotNull { it.sourceUrl.takeIf(String::isNotBlank) }.distinct()
+                        urls.chunked(500).forEach { chunk ->
+                            taskDao.deleteByUrls(chunk)
+                        }
                         when (category) {
                             VaultCategory.SFW -> sfwViewMode = SectionViewMode.Grid
                             VaultCategory.NSFW -> nsfwViewMode = SectionViewMode.Grid
@@ -704,6 +715,9 @@ class MainActivity : FragmentActivity() {
                                 storage.deleteClipFiles(entity)
                                 playlistDao.removeReelFromAllPlaylists(entity.id)
                                 reelDao.delete(entity)
+                                if (entity.sourceUrl.isNotBlank()) {
+                                    taskDao.deleteByUrl(entity.sourceUrl)
+                                }
                                 showToast("Exported original & removed from vault")
                             },
                             onFailure = { showToast(it.message ?: "Export failed") }

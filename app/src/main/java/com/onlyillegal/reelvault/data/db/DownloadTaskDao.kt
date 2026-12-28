@@ -21,8 +21,8 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks WHERE status = 'FAILED' ORDER BY createdAt DESC")
     suspend fun getFailedTasks(): List<DownloadTaskEntity>
 
-    @Query("SELECT url FROM download_tasks WHERE status != 'FAILED'")
-    suspend fun getNonFailedUrls(): List<String>
+    @Query("SELECT url FROM download_tasks WHERE status IN ('QUEUED', 'EXTRACTING', 'DOWNLOADING')")
+    suspend fun getActiveUrls(): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(task: DownloadTaskEntity)
@@ -125,6 +125,12 @@ interface DownloadTaskDao {
 
     @Query("DELETE FROM download_tasks WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM download_tasks WHERE url = :url")
+    suspend fun deleteByUrl(url: String)
+
+    @Query("DELETE FROM download_tasks WHERE url IN (:urls)")
+    suspend fun deleteByUrls(urls: List<String>)
 
     @Query("DELETE FROM download_tasks WHERE status = 'COMPLETED' OR status = 'FAILED'")
     suspend fun clearFinished()

@@ -112,13 +112,13 @@ class BulkImportWorker(
                 )
             }
 
-            // Build canonical dedup set from existing vault items and active/queued download tasks
+            // Build canonical dedup set from saved vault items (reels) and currently active download tasks
             val seenKeys = HashSet<String>()
             reelDao.getAllSourceUrls().forEach { url ->
                 val key = BulkImportHelpers.dedupKeyForUrl(url)
                 if (key.isNotEmpty()) seenKeys.add(key)
             }
-            taskDao.getNonFailedUrls().forEach { url ->
+            taskDao.getActiveUrls().forEach { url ->
                 val key = BulkImportHelpers.dedupKeyForUrl(url)
                 if (key.isNotEmpty()) seenKeys.add(key)
             }

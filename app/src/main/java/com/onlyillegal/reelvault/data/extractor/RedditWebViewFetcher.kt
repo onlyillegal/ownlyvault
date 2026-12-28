@@ -13,6 +13,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -20,21 +21,40 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 /**
  * Lightweight off-screen headless WebView fallback for Bulk Import subreddit listings
  * on old.reddit.com when OkHttp receives HTTP 403 / 429 / HTML block pages.
+ * Paginates across up to [MAX_PAGES] pages using `span.next-button a[href]` and
+ * deduplicates against already-saved vault / active task keys while paginating.
  * Never logs, prints, or exposes cookie values.
  */
 object RedditWebViewFetcher {
 
-    private const val TIMEOUT_MS = 15_000L
+    private const val PER_PAGE_TIMEOUT_MS = 15_000L
+    private const val MAX_PAGES = 5
+    private const val PAGE_DELAY_MS = 350L
 
     data class ListingResult(
         val permalinks: List<String>,
-        val error: String?
+        val error: String?,
+        val skippedDuplicates: Int = 0
     )
+
+    private data class ParsedItem(
+        val permalink: String,
+        val isVideo: Boolean,
+        val isImage: Boolean,
+        val isSelf: Boolean
+    )
+
+    private sealed interface PageOutcome {
+        data class Ok(val items: List<ParsedItem>, val nextPageUrl: String?) : PageOutcome
+        data class Err(val reason: String) : PageOutcome
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun fetchSubredditPermalinks(
@@ -42,121 +62,202 @@ object RedditWebViewFetcher {
         listingUrl: String,
         savedCookiesText: String?,
         itemCount: Int,
-        videosOnly: Boolean
+        videosOnly: Boolean,
+        existingDedupKeys: Set<String> = emptySet()
     ): ListingResult {
         val cap = itemCount.coerceIn(BulkImportHelpers.MIN_ITEM_COUNT, BulkImportHelpers.MAX_ITEM_COUNT)
         var webView: WebView? = null
+        val activeToken = AtomicInteger(0)
+        val lastMainFrameHttpCode = AtomicInteger(0)
+        val activePageCallback = AtomicReference<((PageOutcome) -> Unit)?>(null)
 
         return try {
-            val result = withTimeoutOrNull(TIMEOUT_MS) {
-                withContext(Dispatchers.Main.immediate) {
-                    suspendCancellableCoroutine<ListingResult> { cont ->
-                        val completed = AtomicBoolean(false)
-                        var lastMainFrameHttpCode = 0
+            val wv = withContext(Dispatchers.Main.immediate) {
+                val appContext = context.applicationContext
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                injectRedditCookies(cookieManager, savedCookiesText)
 
-                        fun finishOnce(outcome: ListingResult) {
-                            if (completed.compareAndSet(false, true) && cont.isActive) {
-                                cont.resume(outcome)
+                WebView(appContext).also { instance ->
+                    webView = instance
+                    cookieManager.setAcceptThirdPartyCookies(instance, true)
+
+                    instance.settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = false
+                        userAgentString = BulkImportHelpers.CHROME_MOBILE_USER_AGENT
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        loadsImagesAutomatically = false
+                        blockNetworkImage = true
+                        mediaPlaybackRequiresUserGesture = true
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    }
+
+                    instance.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                            return scheme != "http" && scheme != "https"
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            val finishedUrl = url.orEmpty()
+                            if (finishedUrl.isBlank() || finishedUrl == "about:blank") return
+                            val token = activeToken.get()
+                            if (activePageCallback.get() == null) return
+
+                            val host = runCatching { URI(finishedUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+                            if (!host.contains("reddit.com")) return
+
+                            val js = buildExtractPostsScript()
+                            view?.evaluateJavascript(js) { rawResult ->
+                                if (activeToken.get() != token) return@evaluateJavascript
+                                val cb = activePageCallback.get() ?: return@evaluateJavascript
+                                val parsed = parsePageExtractionResult(
+                                    rawResult = rawResult,
+                                    pageUrl = finishedUrl,
+                                    lastMainFrameHttpCode = lastMainFrameHttpCode.get()
+                                )
+                                // null means an over18 interstitial was submitted — wait for the next onPageFinished
+                                if (parsed != null) {
+                                    cb(parsed)
+                                }
                             }
                         }
 
-                        cont.invokeOnCancellation {
-                            completed.set(true)
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: WebResourceResponse?
+                        ) {
+                            if (request?.isForMainFrame == true) {
+                                lastMainFrameHttpCode.set(errorResponse?.statusCode ?: 0)
+                            }
                         }
 
-                        try {
-                            val appContext = context.applicationContext
-                            val cookieManager = CookieManager.getInstance()
-                            cookieManager.setAcceptCookie(true)
-                            injectRedditCookies(cookieManager, savedCookiesText)
-
-                            val wv = WebView(appContext)
-                            webView = wv
-                            cookieManager.setAcceptThirdPartyCookies(wv, true)
-
-                            wv.settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                databaseEnabled = false
-                                userAgentString = BulkImportHelpers.CHROME_MOBILE_USER_AGENT
-                                cacheMode = WebSettings.LOAD_DEFAULT
-                                loadsImagesAutomatically = false
-                                blockNetworkImage = true
-                                mediaPlaybackRequiresUserGesture = true
-                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            if (request?.isForMainFrame == true) {
+                                activePageCallback.get()?.invoke(PageOutcome.Err("error"))
                             }
+                        }
 
-                            wv.webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                    return scheme != "http" && scheme != "https"
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    val finishedUrl = url.orEmpty()
-                                    if (finishedUrl.isBlank() || finishedUrl == "about:blank") return
-                                    if (completed.get()) return
-
-                                    val host = runCatching { URI(finishedUrl).host?.lowercase().orEmpty() }.getOrDefault("")
-                                    if (!host.contains("reddit.com")) return
-
-                                    val js = buildExtractPostsScript()
-                                    view?.evaluateJavascript(js) { rawResult ->
-                                        if (completed.get()) return@evaluateJavascript
-                                        handleExtractionResult(
-                                            rawResult = rawResult,
-                                            cap = cap,
-                                            videosOnly = videosOnly,
-                                            lastMainFrameHttpCode = lastMainFrameHttpCode,
-                                            onDone = ::finishOnce
-                                        )
-                                    }
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    errorResponse: WebResourceResponse?
-                                ) {
-                                    if (request?.isForMainFrame == true) {
-                                        lastMainFrameHttpCode = errorResponse?.statusCode ?: 0
-                                    }
-                                }
-
-                                override fun onReceivedError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    error: WebResourceError?
-                                ) {
-                                    if (request?.isForMainFrame == true) {
-                                        finishOnce(ListingResult(emptyList(), "error"))
-                                    }
-                                }
-
-                                override fun onReceivedSslError(
-                                    view: WebView?,
-                                    handler: SslErrorHandler?,
-                                    error: SslError?
-                                ) {
-                                    handler?.cancel()
-                                    finishOnce(ListingResult(emptyList(), "SSL error"))
-                                }
-                            }
-
-                            wv.loadUrl(listingUrl)
-                        } catch (_: Throwable) {
-                            finishOnce(ListingResult(emptyList(), "error"))
+                        override fun onReceivedSslError(
+                            view: WebView?,
+                            handler: SslErrorHandler?,
+                            error: SslError?
+                        ) {
+                            handler?.cancel()
+                            activePageCallback.get()?.invoke(PageOutcome.Err("SSL error"))
                         }
                     }
                 }
             }
-            result ?: ListingResult(emptyList(), "timeout")
+
+            val collected = LinkedHashSet<String>()
+            val seenDedupKeys = HashSet<String>(existingDedupKeys)
+            val countedDuplicateKeys = HashSet<String>()
+            val visitedPageUrls = HashSet<String>()
+            var skippedDuplicates = 0
+            var currentPageUrl: String? = listingUrl
+            var lastError: String? = null
+
+            for (pageIndex in 0 until MAX_PAGES) {
+                val pageUrl = currentPageUrl?.trim()?.takeIf { it.isNotEmpty() } ?: break
+                if (!visitedPageUrls.add(pageUrl)) break
+
+                val token = activeToken.incrementAndGet()
+                lastMainFrameHttpCode.set(0)
+
+                val pageOutcome = withTimeoutOrNull(PER_PAGE_TIMEOUT_MS) {
+                    withContext(Dispatchers.Main.immediate) {
+                        suspendCancellableCoroutine<PageOutcome> { cont ->
+                            val completed = AtomicBoolean(false)
+
+                            fun finishOnce(outcome: PageOutcome) {
+                                if (activeToken.get() == token && completed.compareAndSet(false, true)) {
+                                    activePageCallback.set(null)
+                                    if (cont.isActive) {
+                                        cont.resume(outcome)
+                                    }
+                                }
+                            }
+
+                            cont.invokeOnCancellation {
+                                completed.set(true)
+                                if (activeToken.get() == token) {
+                                    activePageCallback.set(null)
+                                }
+                            }
+
+                            activePageCallback.set(::finishOnce)
+                            try {
+                                wv.loadUrl(pageUrl)
+                            } catch (_: Throwable) {
+                                finishOnce(PageOutcome.Err("error"))
+                            }
+                        }
+                    }
+                }
+
+                if (pageOutcome == null) {
+                    activePageCallback.set(null)
+                    if (lastError == null) lastError = "timeout"
+                    break
+                }
+
+                when (pageOutcome) {
+                    is PageOutcome.Err -> {
+                        lastError = pageOutcome.reason
+                        break
+                    }
+                    is PageOutcome.Ok -> {
+                        for (item in pageOutcome.items) {
+                            if (collected.size >= cap) break
+                            if (item.isSelf) continue
+                            val accepted = if (videosOnly) item.isVideo else (item.isVideo || item.isImage)
+                            if (!accepted) continue
+                            val normalized = BulkImportHelpers.normalizeRedditPermalink(item.permalink) ?: continue
+                            val dedupKey = BulkImportHelpers.dedupKeyForUrl(normalized)
+                            if (dedupKey.isNotEmpty() && dedupKey in seenDedupKeys) {
+                                if (dedupKey in existingDedupKeys && countedDuplicateKeys.add(dedupKey)) {
+                                    skippedDuplicates++
+                                }
+                                continue
+                            }
+                            if (dedupKey.isNotEmpty()) {
+                                seenDedupKeys.add(dedupKey)
+                            }
+                            collected.add(normalized)
+                        }
+
+                        if (collected.size >= cap) break
+
+                        val nextUrl = pageOutcome.nextPageUrl?.takeIf { it.isNotBlank() && it !in visitedPageUrls }
+                        if (nextUrl == null) break
+                        currentPageUrl = nextUrl
+                        delay(PAGE_DELAY_MS)
+                    }
+                }
+            }
+
+            when {
+                collected.isNotEmpty() -> ListingResult(collected.toList(), null, skippedDuplicates)
+                skippedDuplicates > 0 -> ListingResult(emptyList(), null, skippedDuplicates)
+                lastError != null -> ListingResult(emptyList(), lastError, skippedDuplicates)
+                else -> ListingResult(emptyList(), "0 posts", skippedDuplicates)
+            }
         } catch (_: Throwable) {
             ListingResult(emptyList(), "error")
         } finally {
+            activeToken.incrementAndGet()
+            activePageCallback.set(null)
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 runCatching {
                     webView?.apply {
@@ -209,7 +310,7 @@ object RedditWebViewFetcher {
           try {
             var path = (location.pathname || '').toLowerCase();
             if (path.indexOf('/login') === 0 || path.indexOf('/account/login') === 0) {
-              return JSON.stringify({ status: 'login', items: [] });
+              return JSON.stringify({ status: 'login', items: [], nextUrl: '' });
             }
             var over18Btn = document.querySelector(
               'form[action*="over18"] button[value="yes"], ' +
@@ -226,17 +327,19 @@ object RedditWebViewFetcher {
               } else {
                 over18Form.submit();
               }
-              return JSON.stringify({ status: 'over18', items: [] });
+              return JSON.stringify({ status: 'over18', items: [], nextUrl: '' });
             }
+            var nextEl = document.querySelector('span.next-button a[href]');
+            var nextUrl = nextEl ? (nextEl.href || nextEl.getAttribute('href') || '') : '';
             var nodes = document.querySelectorAll('div.thing[data-permalink]');
             if (!nodes || nodes.length === 0) {
               var bodyText = ((document.body && document.body.innerText) || '').slice(0, 1200).toLowerCase();
               if (bodyText.indexOf('blocked by network security') !== -1 ||
                   bodyText.indexOf('whoa there, pardner') !== -1 ||
                   bodyText.indexOf('prove your humanity') !== -1) {
-                return JSON.stringify({ status: 'blocked', items: [] });
+                return JSON.stringify({ status: 'blocked', items: [], nextUrl: '' });
               }
-              return JSON.stringify({ status: 'empty', items: [] });
+              return JSON.stringify({ status: 'empty', items: [], nextUrl: nextUrl });
             }
             var items = [];
             for (var i = 0; i < nodes.length; i++) {
@@ -252,20 +355,49 @@ object RedditWebViewFetcher {
               var permalink = (rawPermalink.indexOf('http://') === 0 || rawPermalink.indexOf('https://') === 0)
                 ? rawPermalink
                 : ('https://www.reddit.com' + (rawPermalink.charAt(0) === '/' ? '' : '/') + rawPermalink);
-              var url = el.getAttribute('data-url') || '';
+              var titleAnchor = el.querySelector('a.title');
+              var url = el.getAttribute('data-url') || (titleAnchor ? (titleAnchor.getAttribute('href') || '') : '');
               var domain = (el.getAttribute('data-domain') || '').toLowerCase();
-              var cleanUrl = url.split('?')[0].split('#')[0].toLowerCase();
+              var lowerUrl = url.toLowerCase();
+              var cleanUrl = lowerUrl.split('?')[0].split('#')[0];
               var isSelf = el.classList.contains('self') || domain.indexOf('self.') === 0;
+              var postHint = (el.getAttribute('data-post-hint') || '').toLowerCase();
+              var expandoEl = el.querySelector('.expando');
+              var cachedHtml = (expandoEl ? (expandoEl.getAttribute('data-cachedhtml') || '') : '').toLowerCase();
+              var hasAnimatedQuery = /[?&]format=(mp4|webm|gif)(?:&|$)/.test(lowerUrl);
+              var hasImgurVideo = (
+                domain.indexOf('i.imgur.com') !== -1 &&
+                /\.(gifv|mp4|webm|gif)$/.test(cleanUrl)
+              );
+              var hasCachedVideo = (
+                cachedHtml.indexOf('<video') !== -1 ||
+                cachedHtml.indexOf('reddit_video_preview') !== -1 ||
+                cachedHtml.indexOf('v.redd.it') !== -1 ||
+                cachedHtml.indexOf('redgifs.com') !== -1 ||
+                cachedHtml.indexOf('gfycat.com') !== -1 ||
+                cachedHtml.indexOf('animatedimage') !== -1 ||
+                /\.(mp4|webm|gifv)(\?|"|'|&|$)/.test(cachedHtml) ||
+                /[?&]format=(mp4|webm|gif)(?:&|"|'|$)/.test(cachedHtml)
+              );
               var isVideo = (
                 domain.indexOf('v.redd.it') !== -1 ||
+                domain.indexOf('redgifs.com') !== -1 ||
                 domain.indexOf('redgifs') !== -1 ||
+                domain.indexOf('gfycat.com') !== -1 ||
                 domain.indexOf('gfycat') !== -1 ||
-                cleanUrl.indexOf('redgifs.com') !== -1 ||
                 cleanUrl.indexOf('v.redd.it') !== -1 ||
+                cleanUrl.indexOf('redgifs.com') !== -1 ||
+                cleanUrl.indexOf('gfycat.com') !== -1 ||
+                hasImgurVideo ||
+                hasAnimatedQuery ||
                 /\.(mp4|mov|webm|gifv|gif)$/.test(cleanUrl) ||
+                postHint === 'hosted:video' ||
+                postHint === 'rich:video' ||
                 el.getAttribute('data-type') === 'video' ||
                 el.getAttribute('data-is-video') === 'true' ||
-                el.querySelector('.expando-button.video') !== null
+                el.querySelector('.expando-button.video') !== null ||
+                el.querySelector('video, source[type*="video"]') !== null ||
+                hasCachedVideo
               );
               var isImage = (
                 domain === 'i.redd.it' ||
@@ -281,23 +413,20 @@ object RedditWebViewFetcher {
                 isSelf: isSelf
               });
             }
-            return JSON.stringify({ status: 'ok', items: items });
+            return JSON.stringify({ status: 'ok', items: items, nextUrl: nextUrl });
           } catch (e) {
-            return JSON.stringify({ status: 'error', items: [] });
+            return JSON.stringify({ status: 'error', items: [], nextUrl: '' });
           }
         })();
     """.trimIndent()
 
-    private fun handleExtractionResult(
+    private fun parsePageExtractionResult(
         rawResult: String?,
-        cap: Int,
-        videosOnly: Boolean,
-        lastMainFrameHttpCode: Int,
-        onDone: (ListingResult) -> Unit
-    ) {
+        pageUrl: String,
+        lastMainFrameHttpCode: Int
+    ): PageOutcome? {
         if (rawResult.isNullOrBlank() || rawResult == "null") {
-            onDone(ListingResult(emptyList(), "0 posts"))
-            return
+            return PageOutcome.Err("0 posts")
         }
 
         val jsonText = runCatching {
@@ -306,59 +435,67 @@ object RedditWebViewFetcher {
         }.getOrDefault(rawResult)
 
         val root = runCatching { JSONObject(jsonText) }.getOrNull()
-        if (root == null) {
-            onDone(ListingResult(emptyList(), "error"))
-            return
-        }
+            ?: return PageOutcome.Err("error")
 
         when (root.optString("status")) {
             // Wait for the next onPageFinished after submitting the over18 interstitial form
-            "over18" -> return
-            "login" -> {
-                onDone(ListingResult(emptyList(), "login"))
-                return
-            }
+            "over18" -> return null
+            "login" -> return PageOutcome.Err("login")
             "blocked" -> {
                 val label = if (lastMainFrameHttpCode > 0) "HTTP $lastMainFrameHttpCode" else "blocked"
-                onDone(ListingResult(emptyList(), label))
-                return
+                return PageOutcome.Err(label)
             }
-            "error" -> {
-                onDone(ListingResult(emptyList(), "error"))
-                return
-            }
+            "error" -> return PageOutcome.Err("error")
             "empty" -> {
                 val label = if (lastMainFrameHttpCode in 400..599) "HTTP $lastMainFrameHttpCode" else "0 posts"
-                onDone(ListingResult(emptyList(), label))
-                return
+                return PageOutcome.Err(label)
             }
         }
 
-        val items = root.optJSONArray("items")
-        if (items == null || items.length() == 0) {
-            onDone(ListingResult(emptyList(), "0 posts"))
-            return
-        }
-
-        val collected = LinkedHashSet<String>()
-        for (i in 0 until items.length()) {
-            if (collected.size >= cap) break
-            val obj = items.optJSONObject(i) ?: continue
-            if (obj.optBoolean("isSelf", false)) continue
-            val isVideo = obj.optBoolean("isVideo", false)
-            val isImage = obj.optBoolean("isImage", false)
-            val accepted = if (videosOnly) isVideo else (isVideo || isImage)
-            if (!accepted) continue
-            val normalized = BulkImportHelpers.normalizeRedditPermalink(obj.optString("permalink"))
-            if (normalized != null) {
-                collected.add(normalized)
+        val itemsArray = root.optJSONArray("items")
+        val items = if (itemsArray != null) {
+            buildList {
+                for (i in 0 until itemsArray.length()) {
+                    val obj = itemsArray.optJSONObject(i) ?: continue
+                    val permalink = obj.optString("permalink").trim()
+                    if (permalink.isEmpty()) continue
+                    add(
+                        ParsedItem(
+                            permalink = permalink,
+                            isVideo = obj.optBoolean("isVideo", false),
+                            isImage = obj.optBoolean("isImage", false),
+                            isSelf = obj.optBoolean("isSelf", false)
+                        )
+                    )
+                }
             }
-        }
-
-        if (collected.isEmpty()) {
-            onDone(ListingResult(emptyList(), "0 posts"))
         } else {
-            onDone(ListingResult(collected.toList(), null))
+            emptyList()
         }
+
+        val nextPageUrl = resolveNextPageUrl(pageUrl, root.optString("nextUrl"))
+        return PageOutcome.Ok(items, nextPageUrl)
+    }
+
+    private fun resolveNextPageUrl(baseUrl: String, rawNextUrl: String?): String? {
+        val cleaned = rawNextUrl?.let { RedditFallbackHelpers.unescapeHtmlAndJson(it).trim() }
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return runCatching {
+            val baseUri = URI(baseUrl)
+            val resolvedUri = if (cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true)) {
+                URI(cleaned)
+            } else {
+                baseUri.resolve(cleaned)
+            }
+            val host = resolvedUri.host?.lowercase().orEmpty()
+            if (!host.contains("reddit.com")) return null
+            val urlStr = resolvedUri.toString()
+            if (urlStr.startsWith("http://", true)) {
+                "https://" + urlStr.substring(7)
+            } else {
+                urlStr
+            }
+        }.getOrNull()
     }
 }

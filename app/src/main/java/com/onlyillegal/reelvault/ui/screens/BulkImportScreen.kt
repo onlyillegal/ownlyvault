@@ -215,11 +215,21 @@ fun BulkImportScreen(
                 reportedWorkIds = reportedWorkIds + idStr
                 val summary = info.outputData.getString(BulkImportWorker.KEY_RESULT_SUMMARY)
                 val added = info.outputData.getInt(BulkImportWorker.KEY_ADDED_COUNT, 0)
+                val requested = info.outputData.getInt(BulkImportWorker.KEY_REQUESTED_COUNT, 0)
+                val breakdown = info.outputData.getString(BulkImportWorker.KEY_SOURCE_BREAKDOWN)?.takeIf { it.isNotBlank() }
                 val failedSources = info.outputData.getInt(BulkImportWorker.KEY_FAILED_SOURCES, 0)
-                if (!summary.isNullOrBlank()) {
+                val displaySummary = when {
+                    !summary.isNullOrBlank() && requested > 0 && added < requested && breakdown != null && !summary.contains(breakdown) ->
+                        "$summary ($breakdown)"
+                    !summary.isNullOrBlank() -> summary
+                    requested > 0 && added < requested && breakdown != null ->
+                        "Queued $added/$requested ($breakdown)"
+                    else -> null
+                }
+                if (!displaySummary.isNullOrBlank()) {
                     val isError = info.state == WorkInfo.State.FAILED || (added == 0 && failedSources > 0)
-                    summaryBanner = summary to isError
-                    onShowMessage(summary)
+                    summaryBanner = displaySummary to isError
+                    onShowMessage(displaySummary)
                 } else if (info.state == WorkInfo.State.FAILED) {
                     val msg = "Bulk import failed — try again"
                     summaryBanner = msg to true

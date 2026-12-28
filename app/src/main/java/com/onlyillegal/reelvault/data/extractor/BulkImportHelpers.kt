@@ -477,12 +477,72 @@ object BulkImportHelpers {
         VaultCategory.MUSIC -> "Music"
     }
 
+    /**
+     * Pure-Kotlin check for Reddit video/GIF/animated media URLs and domains when `videosOnly` is enabled.
+     * Matches v.redd.it, redgifs.com, gfycat.com, i.imgur.com (.gifv/.mp4/.webm/.gif),
+     * direct .gif/.gifv/.mp4/.webm/.mov URLs, and `?format=mp4|webm|gif` query variants.
+     */
+    fun isRedditVideoOrGifUrl(url: String?, domain: String? = null): Boolean {
+        val cleanDomain = domain.orEmpty().lowercase().trim()
+        val rawUrl = url.orEmpty().trim()
+        val lowerUrl = rawUrl.lowercase()
+        val cleanUrl = lowerUrl.substringBefore('?').substringBefore('#')
+
+        if (cleanDomain.contains("v.redd.it") ||
+            cleanDomain.contains("redgifs.com") ||
+            cleanDomain.contains("gfycat.com")
+        ) {
+            return true
+        }
+        if (RedditFallbackHelpers.isRedgifsUrl(rawUrl)) return true
+        if (lowerUrl.contains("v.redd.it") ||
+            lowerUrl.contains("redgifs.com") ||
+            lowerUrl.contains("gfycat.com")
+        ) {
+            return true
+        }
+        if (cleanDomain.contains("i.imgur.com") || lowerUrl.contains("i.imgur.com/")) {
+            if (cleanUrl.endsWith(".gifv") ||
+                cleanUrl.endsWith(".mp4") ||
+                cleanUrl.endsWith(".webm") ||
+                cleanUrl.endsWith(".gif")
+            ) {
+                return true
+            }
+        }
+        if (cleanUrl.endsWith(".mp4") ||
+            cleanUrl.endsWith(".mov") ||
+            cleanUrl.endsWith(".webm") ||
+            cleanUrl.endsWith(".gifv") ||
+            cleanUrl.endsWith(".gif")
+        ) {
+            return true
+        }
+        val query = lowerUrl.substringAfter('?', "").substringBefore('#')
+        if (query.isNotEmpty()) {
+            val format = query.split('&')
+                .firstOrNull { it.startsWith("format=") }
+                ?.substringAfter('=')
+            if (format == "mp4" || format == "webm" || format == "gif") {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun formatSourceBreakdown(sourceCounts: List<Pair<String, Int>>): String =
+        sourceCounts
+            .filter { it.first.isNotBlank() }
+            .joinToString(", ") { (label, count) -> "$label: $count" }
+
     fun buildSummaryMessage(
         addedCount: Int,
         skippedCount: Int,
         targetCategory: VaultCategory,
         failedSources: Int = 0,
-        failureDetails: List<String> = emptyList()
+        failureDetails: List<String> = emptyList(),
+        requestedCount: Int = 0,
+        sourceCounts: List<Pair<String, Int>> = emptyList()
     ): String {
         val vault = targetVaultLabel(targetCategory)
         val itemWord = if (addedCount == 1) "item" else "items"
@@ -498,6 +558,16 @@ object BulkImportHelpers {
             }
             failedSources > 0 -> "$failedSources source${if (failedSources == 1) "" else "s"} failed"
             else -> ""
+        }
+        val breakdown = formatSourceBreakdown(sourceCounts)
+        val isShortfall = requestedCount > 0 && addedCount < requestedCount && breakdown.isNotEmpty()
+        if (isShortfall && (addedCount > 0 || (skippedCount == 0 && failedSources == 0 && sourceCounts.size > 1))) {
+            val parts = buildList {
+                add("Queued $addedCount/$requestedCount ($breakdown)")
+                if (skippedCount > 0) add("$skippedCount $dupWord skipped")
+                if (failedSources > 0 && failureText.isNotEmpty()) add(failureText)
+            }
+            return parts.joinToString(" · ")
         }
         val base = when {
             addedCount == 0 && skippedCount > 0 ->

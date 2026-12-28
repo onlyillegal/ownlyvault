@@ -196,6 +196,43 @@ class BulkImportHelpersTest {
             "3 Reddit · 2 YouTube",
             BulkImportHelpers.formatSourceSummary(3, 2)
         )
+        assertEquals(
+            "Queued 14/40 (r/sub1: 10, r/sub2: 2, r/sub3: 2, r/sub4: 0)",
+            BulkImportHelpers.buildSummaryMessage(
+                addedCount = 14,
+                skippedCount = 0,
+                targetCategory = VaultCategory.SFW,
+                requestedCount = 40,
+                sourceCounts = listOf("r/sub1" to 10, "r/sub2" to 2, "r/sub3" to 2, "r/sub4" to 0)
+            )
+        )
+        assertEquals(
+            "Queued 14/40 (r/sub1: 10, r/sub2: 2, r/sub3: 2, r/sub4: 0) · 3 duplicates skipped · r/sub4: HTTP 403",
+            BulkImportHelpers.buildSummaryMessage(
+                addedCount = 14,
+                skippedCount = 3,
+                targetCategory = VaultCategory.SFW,
+                failedSources = 1,
+                failureDetails = listOf("r/sub4: HTTP 403"),
+                requestedCount = 40,
+                sourceCounts = listOf("r/sub1" to 10, "r/sub2" to 2, "r/sub3" to 2, "r/sub4" to 0)
+            )
+        )
+    }
+
+    @Test
+    fun detectsWidenedRedditVideoAndGifUrls() {
+        assertTrue(BulkImportHelpers.isRedditVideoOrGifUrl("https://v.redd.it/abc123", "v.redd.it"))
+        assertTrue(BulkImportHelpers.isRedditVideoOrGifUrl("https://www.redgifs.com/watch/coolclip", "redgifs.com"))
+        assertTrue(BulkImportHelpers.isRedditVideoOrGifUrl("https://gfycat.com/someclip", "gfycat.com"))
+        assertTrue(BulkImportHelpers.isRedditVideoOrGifUrl("https://i.imgur.com/abc123.gifv", "i.imgur.com"))
+        assertTrue(BulkImportHelpers.isRedditVideoOrGifUrl("https://i.imgur.com/abc123.mp4", "i.imgur.com"))
+        assertTrue(BulkImportHelpers.isRedditVideoOrGifUrl("https://i.redd.it/loop.gif", "i.redd.it"))
+        assertTrue(BulkImportHelpers.isRedditVideoOrGifUrl("https://example.com/clip.webm", "example.com"))
+        assertTrue(BulkImportHelpers.isRedditVideoOrGifUrl("https://preview.redd.it/anim.gif?format=mp4&s=xyz", "preview.redd.it"))
+        assertTrue(!BulkImportHelpers.isRedditVideoOrGifUrl("https://i.redd.it/static_photo.jpg", "i.redd.it"))
+        assertTrue(!BulkImportHelpers.isRedditVideoOrGifUrl("https://i.imgur.com/static_photo.png", "i.imgur.com"))
+        assertTrue(!BulkImportHelpers.isRedditVideoOrGifUrl("https://www.reddit.com/r/askreddit/comments/abc/text/", "self.askreddit"))
     }
 
     @Test

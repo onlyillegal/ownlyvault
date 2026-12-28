@@ -132,6 +132,8 @@ class BulkImportWorker(
             var skippedCount = 0
             var failedSources = 0
             var succeededSources = 0
+            var totalRequestedCount = 0
+            val sourceCounts = mutableListOf<Pair<String, Int>>()
             val failureDetails = mutableListOf<String>()
             val now = System.currentTimeMillis()
 
@@ -139,6 +141,12 @@ class BulkImportWorker(
                 if (isStopped) break
 
                 val sourceLabel = source.displayName.ifBlank { source.handleOrUrl }
+                val clampedTarget = source.itemCount.coerceIn(
+                    BulkImportHelpers.MIN_ITEM_COUNT,
+                    BulkImportHelpers.MAX_ITEM_COUNT
+                )
+                totalRequestedCount += clampedTarget
+
                 postNotificationSafe(
                     notifId = progressNotifId,
                     notification = buildProgressNotification(
@@ -158,25 +166,26 @@ class BulkImportWorker(
                     )
                 )
 
-                val fetchedUrls: kotlin.Result<List<String>> = when (source.platform) {
-                    BulkPlatform.REDDIT -> fetchRedditSourceUrls(source, savedRedditCookiesText)
+                val fetchedOutcome: kotlin.Result<SourceFetchResult> = when (source.platform) {
+                    BulkPlatform.REDDIT -> fetchRedditSourceUrls(
+                        source = source,
+                        savedCookiesText = savedRedditCookiesText,
+                        existingDedupKeys = seenKeys.toSet()
+                    )
                     BulkPlatform.YOUTUBE -> fetchYouTubeSourceUrls(
                         app = app,
                         source = source,
                         allowCookies = allowCookies,
                         tempDir = storage.tempDir
-                    )
+                    ).map { SourceFetchResult(it, skippedDuplicates = 0) }
                 }
 
-                fetchedUrls.fold(
-                    onSuccess = { urls ->
+                fetchedOutcome.fold(
+                    onSuccess = { fetched ->
                         succeededSources++
-                        val capped = urls.take(
-                            source.itemCount.coerceIn(
-                                BulkImportHelpers.MIN_ITEM_COUNT,
-                                BulkImportHelpers.MAX_ITEM_COUNT
-                            )
-                        )
+                        skippedCount += fetched.skippedDuplicates
+                        var sourceAdded = 0
+                        val capped = fetched.urls.take(clampedTarget)
                         for (candidateUrl in capped) {
                             val key = BulkImportHelpers.dedupKeyForUrl(candidateUrl)
                             if (key.isNotEmpty() && key in seenKeys) {
@@ -190,12 +199,15 @@ class BulkImportWorker(
                             if (enqueued) {
                                 if (key.isNotEmpty()) seenKeys.add(key)
                                 addedCount++
+                                sourceAdded++
                             }
                         }
+                        sourceCounts.add(sourceLabel to sourceAdded)
                         presetDao.updateSourceLastLoaded(source.id, now)
                     },
                     onFailure = { err ->
                         failedSources++
+                        sourceCounts.add(sourceLabel to 0)
                         failureDetails.add("$sourceLabel: ${sanitizeErrorReason(err)}")
                     }
                 )
@@ -210,12 +222,15 @@ class BulkImportWorker(
                 presetDao.updatePresetLastLoaded(presetId, now)
             }
 
+            val breakdownText = BulkImportHelpers.formatSourceBreakdown(sourceCounts).take(600)
             val summary = BulkImportHelpers.buildSummaryMessage(
                 addedCount = addedCount,
                 skippedCount = skippedCount,
                 targetCategory = preset.targetCategory,
                 failedSources = failedSources,
-                failureDetails = failureDetails
+                failureDetails = failureDetails,
+                requestedCount = totalRequestedCount,
+                sourceCounts = sourceCounts
             )
 
             postNotificationSafe(
@@ -237,7 +252,9 @@ class BulkImportWorker(
                     KEY_FAILURE_DETAILS to failureDetails.joinToString("; ").take(500),
                     KEY_ADDED_COUNT to addedCount,
                     KEY_SKIPPED_COUNT to skippedCount,
-                    KEY_FAILED_SOURCES to failedSources
+                    KEY_FAILED_SOURCES to failedSources,
+                    KEY_REQUESTED_COUNT to totalRequestedCount,
+                    KEY_SOURCE_BREAKDOWN to breakdownText
                 )
             )
         } finally {
@@ -250,16 +267,25 @@ class BulkImportWorker(
         data class Err(val reason: String) : FetchOutcome
     }
 
+    private data class SourceFetchResult(
+        val urls: List<String>,
+        val skippedDuplicates: Int = 0
+    )
+
     private suspend fun fetchRedditSourceUrls(
         source: BulkSourceEntity,
-        savedCookiesText: String?
-    ): kotlin.Result<List<String>> = runCatching {
+        savedCookiesText: String?,
+        existingDedupKeys: Set<String>
+    ): kotlin.Result<SourceFetchResult> = runCatching {
         val sort = RedditSort.fromString(source.redditSort)
         val targetCount = source.itemCount.coerceIn(
             BulkImportHelpers.MIN_ITEM_COUNT,
             BulkImportHelpers.MAX_ITEM_COUNT
         )
         val collected = LinkedHashSet<String>()
+        val seenKeysLocal = HashSet<String>(existingDedupKeys)
+        val countedDuplicateKeys = HashSet<String>()
+        var skippedDuplicates = 0
         var afterToken: String? = null
         var pagesFetched = 0
         var lastJsonError: String? = null
@@ -294,8 +320,18 @@ class BulkImportWorker(
             }
 
             for (permalink in parsedPage.permalinks) {
-                collected.add(permalink)
                 if (collected.size >= targetCount) break
+                val dedupKey = BulkImportHelpers.dedupKeyForUrl(permalink)
+                if (dedupKey.isNotEmpty() && dedupKey in seenKeysLocal) {
+                    if (dedupKey in existingDedupKeys && countedDuplicateKeys.add(dedupKey)) {
+                        skippedDuplicates++
+                    }
+                    continue
+                }
+                if (dedupKey.isNotEmpty()) {
+                    seenKeysLocal.add(dedupKey)
+                }
+                collected.add(permalink)
             }
 
             pagesFetched++
@@ -307,7 +343,7 @@ class BulkImportWorker(
         }
 
         if (pagesFetched > 0) {
-            return@runCatching collected.toList()
+            return@runCatching SourceFetchResult(collected.toList(), skippedDuplicates)
         }
 
         // Steps (c) & (d): old.reddit.com/.rss -> www.reddit.com/.rss fallback
@@ -320,13 +356,13 @@ class BulkImportWorker(
         )
         val rssLinks = rssOutcome.getOrNull()
         if (!rssLinks.isNullOrEmpty()) {
-            return@runCatching rssLinks
+            return@runCatching SourceFetchResult(rssLinks, skippedDuplicates = 0)
         }
 
         val okHttpReason = lastJsonError?.takeIf { it.isNotBlank() }
             ?: sanitizeErrorReason(rssOutcome.exceptionOrNull())
 
-        // Step (e): Headless old.reddit.com WebView fallback on HTTP 403 / 429 / HTML block
+        // Step (e): Headless old.reddit.com WebView fallback on HTTP 403 / 429 / HTML block (paginates up to 5 pages)
         val oldRedditHtmlUrl = BulkImportHelpers.buildOldRedditHtmlListingUrl(source.handleOrUrl, sort)
         if (oldRedditHtmlUrl != null &&
             (BulkImportHelpers.shouldTriggerRedditWebViewFallback(okHttpReason) ||
@@ -337,10 +373,11 @@ class BulkImportWorker(
                 listingUrl = oldRedditHtmlUrl,
                 savedCookiesText = savedCookiesText,
                 itemCount = targetCount,
-                videosOnly = source.redditVideosOnly
+                videosOnly = source.redditVideosOnly,
+                existingDedupKeys = existingDedupKeys
             )
-            if (wvResult.permalinks.isNotEmpty()) {
-                return@runCatching wvResult.permalinks
+            if (wvResult.permalinks.isNotEmpty() || wvResult.skippedDuplicates > 0) {
+                return@runCatching SourceFetchResult(wvResult.permalinks, wvResult.skippedDuplicates)
             }
             val wvErr = wvResult.error ?: "0 posts"
             throw IllegalStateException(
@@ -578,9 +615,35 @@ class BulkImportWorker(
         ) {
             return true
         }
-        val previewVideo = post.optJSONObject("preview")?.optJSONObject("reddit_video_preview")
-        if (previewVideo != null && previewVideo.optString("fallback_url").isNotBlank()) {
+        val oembed = secureMedia?.optJSONObject("oembed") ?: media?.optJSONObject("oembed")
+        if (oembed != null) {
+            val oembedType = oembed.optString("type").lowercase()
+            val provider = oembed.optString("provider_name").lowercase()
+            if (oembedType == "video" &&
+                (provider.contains("redgifs") || provider.contains("gfycat") || provider.contains("imgur"))
+            ) {
+                return true
+            }
+        }
+        val preview = post.optJSONObject("preview")
+        val previewVideo = preview?.optJSONObject("reddit_video_preview")
+        if (previewVideo != null && (
+                previewVideo.optString("fallback_url").isNotBlank() ||
+                    previewVideo.optString("hls_url").isNotBlank() ||
+                    previewVideo.optString("dash_url").isNotBlank() ||
+                    previewVideo.optString("scrubber_media_url").isNotBlank()
+                )
+        ) {
             return true
+        }
+        val previewImages = preview?.optJSONArray("images")
+        if (previewImages != null) {
+            for (i in 0 until previewImages.length()) {
+                val variants = previewImages.optJSONObject(i)?.optJSONObject("variants") ?: continue
+                if (variants.optJSONObject("mp4") != null || variants.optJSONObject("gif") != null) {
+                    return true
+                }
+            }
         }
         val mediaMetadata = post.optJSONObject("media_metadata")
         if (mediaMetadata != null) {
@@ -588,7 +651,11 @@ class BulkImportWorker(
             while (keys.hasNext()) {
                 val meta = mediaMetadata.optJSONObject(keys.next()) ?: continue
                 val src = meta.optJSONObject("s")
-                val hasAnimatedType = meta.optString("e").equals("AnimatedImage", ignoreCase = true)
+                val mime = meta.optString("m").lowercase()
+                val hasAnimatedType = meta.optString("e").equals("AnimatedImage", ignoreCase = true) ||
+                    mime == "image/gif" ||
+                    mime == "video/mp4" ||
+                    mime == "video/webm"
                 val hasAnimatedSrc = src != null && (
                     src.optString("mp4").let { it.isNotBlank() && !it.equals("null", true) } ||
                         src.optString("gif").let { it.isNotBlank() && !it.equals("null", true) }
@@ -598,19 +665,8 @@ class BulkImportWorker(
         }
 
         val url = post.optString("url_overridden_by_dest").ifBlank { post.optString("url") }
-        if (RedditFallbackHelpers.isRedgifsUrl(url)) return true
-
-        val domain = post.optString("domain").lowercase()
-        if (domain.contains("redgifs.com") || domain == "v.redd.it" || domain.contains("gfycat.com")) {
-            return true
-        }
-
-        val cleanUrl = url.substringBefore('?').substringBefore('#').lowercase()
-        return cleanUrl.endsWith(".mp4") ||
-            cleanUrl.endsWith(".mov") ||
-            cleanUrl.endsWith(".webm") ||
-            cleanUrl.endsWith(".gifv") ||
-            cleanUrl.endsWith(".gif")
+        val domain = post.optString("domain")
+        return BulkImportHelpers.isRedditVideoOrGifUrl(url = url, domain = domain)
     }
 
     private fun matchesImage(post: JSONObject): Boolean {
@@ -784,11 +840,13 @@ class BulkImportWorker(
         const val KEY_ADDED_COUNT = "added_count"
         const val KEY_SKIPPED_COUNT = "skipped_count"
         const val KEY_FAILED_SOURCES = "failed_sources"
+        const val KEY_REQUESTED_COUNT = "requested_count"
+        const val KEY_SOURCE_BREAKDOWN = "source_breakdown"
         const val TAG_BULK_IMPORT = "manual_bulk_import"
 
         private const val BULK_NOTIF_BASE_ID = 42000
         private const val POLITE_SOURCE_DELAY_MS = 900L
-        private const val MAX_REDDIT_PAGES = 3
+        private const val MAX_REDDIT_PAGES = 5
 
         fun enqueuePreset(context: Context, presetId: Long): java.util.UUID {
             val request = OneTimeWorkRequestBuilder<BulkImportWorker>()

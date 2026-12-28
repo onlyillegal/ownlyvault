@@ -394,6 +394,8 @@ object RedditFallbackHelpers {
         ) {
             return null
         }
+        val candidateHost = runCatching { URI(candidate).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (!candidateHost.contains("reddit.com")) return null
         val jsonUrl = toOldRedditJsonUrl(candidate)
         if (!jsonUrl.startsWith("https://", ignoreCase = true) &&
             !jsonUrl.startsWith("http://", ignoreCase = true)
@@ -468,5 +470,62 @@ object RedditFallbackHelpers {
         val uri = runCatching { URI(cleaned) }.getOrNull() ?: return false
         val host = uri.host?.lowercase().orEmpty()
         return host == "v.redd.it" && !isVRedditFallbackVideoUrl(cleaned)
+    }
+
+    /**
+     * Rewrites `i.imgur.com/<id>.gifv` or `i.imgur.com/<id>.gif` (including `imgur.com` direct file URLs)
+     * to `https://i.imgur.com/<id>.mp4`. Returns `null` for non-matching URLs.
+     */
+    fun rewriteImgurGifToMp4(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        val cleaned = unescapeHtmlAndJson(url).trim()
+        val uri = runCatching { URI(cleaned) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase().orEmpty()
+        if (host != "i.imgur.com") return null
+        val path = uri.path.orEmpty()
+        val lowerPath = path.lowercase()
+        val basePath = when {
+            lowerPath.endsWith(".gifv") -> path.dropLast(5)
+            lowerPath.endsWith(".gif") -> path.dropLast(4)
+            else -> return null
+        }
+        val id = basePath.trimStart('/')
+        if (id.isBlank() || id.contains('/')) return null
+        return "https://i.imgur.com/$id.mp4"
+    }
+
+    /**
+     * Checks whether the leading bytes match the GIF87a or GIF89a magic signature.
+     */
+    fun isGifMagicBytes(header: ByteArray, length: Int = header.size): Boolean {
+        val count = length.coerceAtMost(header.size)
+        if (count < 6) return false
+        return header[0] == 'G'.code.toByte() &&
+            header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() &&
+            header[3] == '8'.code.toByte() &&
+            (header[4] == '7'.code.toByte() || header[4] == '9'.code.toByte()) &&
+            header[5] == 'a'.code.toByte()
+    }
+
+    /**
+     * Returns true when [url] is a static image preview URL on `preview.redd.it` / `external-preview.redd.it`
+     * (e.g. `?format=png8`, `?format=jpg`, `?format=pjpg`, `?format=webp`).
+     */
+    fun isStaticRedditPreviewUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val cleaned = unescapeHtmlAndJson(url).trim()
+        val uri = runCatching { URI(cleaned) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        if (host != "preview.redd.it" && host != "external-preview.redd.it") return false
+        val query = uri.rawQuery.orEmpty().lowercase()
+        val formatParam = query.split('&')
+            .firstOrNull { it.startsWith("format=") }
+            ?.substringAfter('=')
+            ?.trim()
+        if (formatParam == "mp4" || formatParam == "webm" || formatParam == "gif") return false
+        if (formatParam in setOf("png8", "png", "jpg", "jpeg", "pjpg", "webp")) return true
+        val path = uri.path.orEmpty().lowercase()
+        return path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") || path.endsWith(".webp")
     }
 }

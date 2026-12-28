@@ -559,11 +559,26 @@ object BulkImportHelpers {
             failedSources > 0 -> "$failedSources source${if (failedSources == 1) "" else "s"} failed"
             else -> ""
         }
-        val breakdown = formatSourceBreakdown(sourceCounts)
-        val isShortfall = requestedCount > 0 && addedCount < requestedCount && breakdown.isNotEmpty()
+        val failedLabels = cleanDetails
+            .map { it.substringBefore(':').trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val breakdownCounts = if (failedLabels.isEmpty()) {
+            sourceCounts
+        } else {
+            sourceCounts.filterNot { (label, count) -> count == 0 && label.trim() in failedLabels }
+        }
+        val breakdown = formatSourceBreakdown(breakdownCounts)
+        val isShortfall = requestedCount > 0 && addedCount < requestedCount &&
+            (breakdown.isNotEmpty() || (failedSources > 0 && failureText.isNotEmpty()))
         if (isShortfall && (addedCount > 0 || (skippedCount == 0 && failedSources == 0 && sourceCounts.size > 1))) {
+            val header = if (breakdown.isNotEmpty()) {
+                "Queued $addedCount/$requestedCount ($breakdown)"
+            } else {
+                "Queued $addedCount/$requestedCount"
+            }
             val parts = buildList {
-                add("Queued $addedCount/$requestedCount ($breakdown)")
+                add(header)
                 if (skippedCount > 0) add("$skippedCount $dupWord skipped")
                 if (failedSources > 0 && failureText.isNotEmpty()) add(failureText)
             }

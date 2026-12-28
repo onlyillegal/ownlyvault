@@ -232,5 +232,31 @@ class RedditFallbackTest {
         assertFalse(RedditFallbackHelpers.isVRedditFallbackVideoUrl("https://v.redd.it/abc123"))
         assertTrue(RedditFallbackHelpers.isBareVRedditUrl("https://v.redd.it/abc123"))
         assertFalse(RedditFallbackHelpers.isBareVRedditUrl("https://v.redd.it/abc123/DASH_720.mp4"))
+
+        // Imgur GIF/GIFV -> MP4 rewrite
+        assertEquals(
+            "https://i.imgur.com/abc123.mp4",
+            RedditFallbackHelpers.rewriteImgurGifToMp4("https://i.imgur.com/abc123.gifv?foo=bar")
+        )
+        assertEquals(
+            "https://i.imgur.com/abc123.mp4",
+            RedditFallbackHelpers.rewriteImgurGifToMp4("http://i.imgur.com/abc123.gif")
+        )
+        assertNull(RedditFallbackHelpers.rewriteImgurGifToMp4("https://i.imgur.com/abc123.jpg"))
+        assertNull(RedditFallbackHelpers.rewriteImgurGifToMp4("https://i.redd.it/abc123.gif"))
+
+        // GIF magic bytes detection (GIF87a / GIF89a)
+        assertTrue(RedditFallbackHelpers.isGifMagicBytes("GIF87a...".toByteArray(Charsets.US_ASCII)))
+        assertTrue(RedditFallbackHelpers.isGifMagicBytes("GIF89a...".toByteArray(Charsets.US_ASCII)))
+        assertFalse(RedditFallbackHelpers.isGifMagicBytes("PNG12345".toByteArray(Charsets.US_ASCII)))
+        assertFalse(RedditFallbackHelpers.isGifMagicBytes("GIF89".toByteArray(Charsets.US_ASCII)))
+        assertFalse(RedditFallbackHelpers.isGifMagicBytes(byteArrayOf()))
+
+        // Static Reddit preview detection
+        assertTrue(RedditFallbackHelpers.isStaticRedditPreviewUrl("https://preview.redd.it/abc.gif?format=png8&s=123"))
+        assertTrue(RedditFallbackHelpers.isStaticRedditPreviewUrl("https://preview.redd.it/abc.jpg?auto=webp&s=123"))
+        assertFalse(RedditFallbackHelpers.isStaticRedditPreviewUrl("https://preview.redd.it/abc.gif?format=mp4&s=123"))
+        assertFalse(RedditFallbackHelpers.isStaticRedditPreviewUrl("https://preview.redd.it/abc.gif?format=gif&s=123"))
+        assertFalse(RedditFallbackHelpers.isStaticRedditPreviewUrl("https://i.redd.it/abc.jpg"))
     }
 }

@@ -37,6 +37,7 @@ object RedditWebViewFetcher {
     private const val PER_PAGE_TIMEOUT_MS = 15_000L
     private const val MAX_PAGES = 8
     private const val PAGE_DELAY_MS = 1_200L
+    private const val RATE_LIMIT_429_RETRY_DELAY_MS = 8_000L
 
     data class DirectMediaHint(
         val directMediaUrl: String? = null,
@@ -72,12 +73,14 @@ object RedditWebViewFetcher {
         savedCookiesText: String?,
         itemCount: Int,
         videosOnly: Boolean,
-        existingDedupKeys: Set<String> = emptySet()
+        existingDedupKeys: Set<String> = emptySet(),
+        rssFallbackUrl: String? = null
     ): ListingResult {
         val cap = itemCount.coerceIn(BulkImportHelpers.MIN_ITEM_COUNT, BulkImportHelpers.MAX_ITEM_COUNT)
         var webView: WebView? = null
         val activeToken = AtomicInteger(0)
         val lastMainFrameHttpCode = AtomicInteger(0)
+        val rssMode = AtomicBoolean(false)
         val activePageCallback = AtomicReference<((PageOutcome) -> Unit)?>(null)
 
         return try {
@@ -121,15 +124,24 @@ object RedditWebViewFetcher {
                             val host = runCatching { URI(finishedUrl).host?.lowercase().orEmpty() }.getOrDefault("")
                             if (!host.contains("reddit.com")) return
 
-                            val js = buildExtractPostsScript()
+                            val isRss = rssMode.get()
+                            val js = if (isRss) buildExtractRssScript() else buildExtractPostsScript()
                             view?.evaluateJavascript(js) { rawResult ->
                                 if (activeToken.get() != token) return@evaluateJavascript
                                 val cb = activePageCallback.get() ?: return@evaluateJavascript
-                                val parsed = parsePageExtractionResult(
-                                    rawResult = rawResult,
-                                    pageUrl = finishedUrl,
-                                    lastMainFrameHttpCode = lastMainFrameHttpCode.get()
-                                )
+                                val parsed = if (isRss) {
+                                    parseRssExtractionResult(
+                                        rawResult = rawResult,
+                                        itemCount = cap,
+                                        lastMainFrameHttpCode = lastMainFrameHttpCode.get()
+                                    )
+                                } else {
+                                    parsePageExtractionResult(
+                                        rawResult = rawResult,
+                                        pageUrl = finishedUrl,
+                                        lastMainFrameHttpCode = lastMainFrameHttpCode.get()
+                                    )
+                                }
                                 // null means an over18 interstitial was submitted — wait for the next onPageFinished
                                 if (parsed != null) {
                                     cb(parsed)
@@ -173,32 +185,21 @@ object RedditWebViewFetcher {
                 }
             }
 
-            val collected = LinkedHashSet<String>()
-            val mediaHints = LinkedHashMap<String, DirectMediaHint>()
-            val seenDedupKeys = HashSet<String>(existingDedupKeys)
-            val countedDuplicateKeys = HashSet<String>()
-            val visitedPageUrls = HashSet<String>()
-            var skippedDuplicates = 0
-            var currentPageUrl: String? = listingUrl
-            var lastError: String? = null
-
-            for (pageIndex in 0 until MAX_PAGES) {
-                val pageUrl = currentPageUrl?.trim()?.takeIf { it.isNotEmpty() } ?: break
-                if (!visitedPageUrls.add(pageUrl)) break
-
+            suspend fun loadSinglePage(targetUrl: String, isRss: Boolean): PageOutcome? {
                 val token = activeToken.incrementAndGet()
                 lastMainFrameHttpCode.set(0)
+                rssMode.set(isRss)
 
-                val pageOutcome = withTimeoutOrNull(PER_PAGE_TIMEOUT_MS) {
+                val outcome = withTimeoutOrNull(PER_PAGE_TIMEOUT_MS) {
                     withContext(Dispatchers.Main.immediate) {
                         suspendCancellableCoroutine<PageOutcome> { cont ->
                             val completed = AtomicBoolean(false)
 
-                            fun finishOnce(outcome: PageOutcome) {
+                            fun finishOnce(result: PageOutcome) {
                                 if (activeToken.get() == token && completed.compareAndSet(false, true)) {
                                     activePageCallback.set(null)
                                     if (cont.isActive) {
-                                        cont.resume(outcome)
+                                        cont.resume(result)
                                     }
                                 }
                             }
@@ -212,16 +213,53 @@ object RedditWebViewFetcher {
 
                             activePageCallback.set(::finishOnce)
                             try {
-                                wv.loadUrl(pageUrl)
+                                wv.loadUrl(targetUrl)
                             } catch (_: Throwable) {
                                 finishOnce(PageOutcome.Err("error"))
                             }
                         }
                     }
                 }
+                if (outcome == null) {
+                    activePageCallback.set(null)
+                }
+                return outcome
+            }
+
+            val collected = LinkedHashSet<String>()
+            val mediaHints = LinkedHashMap<String, DirectMediaHint>()
+            val seenDedupKeys = HashSet<String>(existingDedupKeys)
+            val countedDuplicateKeys = HashSet<String>()
+            val visitedPageUrls = HashSet<String>()
+            var skippedDuplicates = 0
+            var currentPageUrl: String? = listingUrl
+            var lastError: String? = null
+            var used429Retry = false
+
+            for (pageIndex in 0 until MAX_PAGES) {
+                val pageUrl = currentPageUrl?.trim()?.takeIf { it.isNotEmpty() } ?: break
+                if (!visitedPageUrls.add(pageUrl)) break
+
+                var pageOutcome = loadSinglePage(pageUrl, isRss = false)
+
+                if (pageOutcome is PageOutcome.Err && pageOutcome.reason == "HTTP 429" && !used429Retry) {
+                    used429Retry = true
+                    delay(RATE_LIMIT_429_RETRY_DELAY_MS)
+                    pageOutcome = loadSinglePage(pageUrl, isRss = false)
+
+                    if (pageOutcome is PageOutcome.Err &&
+                        pageOutcome.reason == "HTTP 429" &&
+                        pageIndex == 0 &&
+                        !rssFallbackUrl.isNullOrBlank()
+                    ) {
+                        val rssOutcome = loadSinglePage(rssFallbackUrl, isRss = true)
+                        if (rssOutcome is PageOutcome.Ok && rssOutcome.items.isNotEmpty()) {
+                            pageOutcome = rssOutcome
+                        }
+                    }
+                }
 
                 if (pageOutcome == null) {
-                    activePageCallback.set(null)
                     if (lastError == null) lastError = "timeout"
                     break
                 }
@@ -249,11 +287,18 @@ object RedditWebViewFetcher {
                                 seenDedupKeys.add(dedupKey)
                             }
                             collected.add(normalized)
-                            if (!item.directMediaUrl.isNullOrBlank() || !item.title.isNullOrBlank()) {
+                            val rewrittenUrl = item.directMediaUrl?.let { raw ->
+                                val imgurMp4 = RedditFallbackHelpers.rewriteImgurGifToMp4(raw)
+                                when {
+                                    imgurMp4 != null -> imgurMp4
+                                    item.isVideo && RedditFallbackHelpers.isStaticRedditPreviewUrl(raw) -> null
+                                    RedditFallbackHelpers.isDirectRedditCdnUrl(raw) -> raw
+                                    else -> null
+                                }
+                            }
+                            if (!rewrittenUrl.isNullOrBlank() || !item.title.isNullOrBlank()) {
                                 mediaHints[normalized] = DirectMediaHint(
-                                    directMediaUrl = item.directMediaUrl?.takeIf {
-                                        RedditFallbackHelpers.isDirectRedditCdnUrl(it)
-                                    },
+                                    directMediaUrl = rewrittenUrl,
                                     title = item.title?.take(120)?.takeIf { it.isNotBlank() },
                                     isGif = item.directMediaUrl?.let {
                                         it.lowercase().substringBefore('?').let { p ->
@@ -533,5 +578,56 @@ object RedditWebViewFetcher {
                 urlStr
             }
         }.getOrNull()
+    }
+
+    private fun buildExtractRssScript(): String = """
+        (function() {
+          try {
+            var xml = '';
+            if (document.documentElement) {
+              xml = document.documentElement.outerHTML || document.documentElement.textContent || '';
+            }
+            if (!xml && document.body) {
+              xml = document.body.innerText || document.body.textContent || '';
+            }
+            return JSON.stringify({ xml: xml });
+          } catch (e) {
+            return JSON.stringify({ xml: '' });
+          }
+        })();
+    """.trimIndent()
+
+    private fun parseRssExtractionResult(
+        rawResult: String?,
+        itemCount: Int,
+        lastMainFrameHttpCode: Int
+    ): PageOutcome {
+        if (lastMainFrameHttpCode == 429) {
+            return PageOutcome.Err("HTTP 429")
+        }
+        if (rawResult.isNullOrBlank() || rawResult == "null") {
+            return PageOutcome.Err(if (lastMainFrameHttpCode in 400..599) "HTTP $lastMainFrameHttpCode" else "0 posts")
+        }
+        val jsonText = runCatching {
+            val tok = JSONTokener(rawResult).nextValue()
+            tok as? String ?: rawResult
+        }.getOrDefault(rawResult)
+        val xml = runCatching { JSONObject(jsonText).optString("xml") }.getOrDefault("")
+        if (xml.isBlank()) {
+            return PageOutcome.Err(if (lastMainFrameHttpCode in 400..599) "HTTP $lastMainFrameHttpCode" else "0 posts")
+        }
+        val links = BulkImportHelpers.parseRedditRssPermalinks(xml, itemCount)
+        if (links.isEmpty()) {
+            return PageOutcome.Err(if (lastMainFrameHttpCode in 400..599) "HTTP $lastMainFrameHttpCode" else "0 posts")
+        }
+        val items = links.map { permalink ->
+            ParsedItem(
+                permalink = permalink,
+                isVideo = true,
+                isImage = true,
+                isSelf = false
+            )
+        }
+        return PageOutcome.Ok(items, nextPageUrl = null)
     }
 }

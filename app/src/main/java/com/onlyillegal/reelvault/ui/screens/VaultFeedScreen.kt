@@ -1,5 +1,10 @@
 package com.onlyillegal.reelvault.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.MediaMetadataRetriever
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -44,6 +49,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -63,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +86,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
@@ -87,6 +96,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -154,13 +166,95 @@ fun VaultFeedScreen(
     onCopyLink: (String) -> Unit,
     onLoadMore: () -> Unit = {},
     sessionKey: String = "",
+    landscapeExtraReels: List<ReelEntity> = emptyList(),
+    onLandscapeChange: (Boolean) -> Unit = {},
     onNsfwExportConfirmChange: (Boolean) -> Unit
 ) {
     val config = LocalGlassConfig.current
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     val view = LocalView.current
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
+
+    val activity = remember(context) { context.findActivity() }
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    // Unlock physical device rotation while VaultFeedScreen is open; restore portrait/previous on exit
+    DisposableEffect(activity) {
+        val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        onDispose {
+            activity?.requestedOrientation = if (previousOrientation == ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR) {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                previousOrientation
+            }
+            onLandscapeChange(false)
+            val window = activity?.window
+            if (window != null) {
+                WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    LaunchedEffect(isLandscape) {
+        onLandscapeChange(isLandscape)
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        if (isLandscape) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    val expandedReels = remember(reels, landscapeExtraReels) {
+        if (landscapeExtraReels.isEmpty()) reels else (reels + landscapeExtraReels).distinctBy { it.id }
+    }
+    val canExpandForLandscape = landscapeExtraReels.isNotEmpty() && expandedReels.size > reels.size
+    val expandedPagerState = rememberPagerState(
+        initialPage = circularStartPage(0, expandedReels.size),
+        pageCount = { circularVirtualPageCount(expandedReels.size) }
+    )
+    var useExpandedList by remember { mutableStateOf(false) }
+    var savedPortraitIndex by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isLandscape, canExpandForLandscape, reels, expandedReels) {
+        if (isLandscape && canExpandForLandscape && !useExpandedList) {
+            val portraitIdx = circularRealIndex(pagerState.currentPage, reels.size)
+            savedPortraitIndex = portraitIdx
+            val pinnedId = reels.getOrNull(portraitIdx)?.id
+            val targetIdx = if (pinnedId != null) {
+                expandedReels.indexOfFirst { it.id == pinnedId }
+                    .takeIf { it >= 0 }
+                    ?: portraitIdx.coerceIn(0, expandedReels.lastIndex.coerceAtLeast(0))
+            } else {
+                portraitIdx.coerceIn(0, expandedReels.lastIndex.coerceAtLeast(0))
+            }
+            expandedPagerState.scrollToPage(circularStartPage(targetIdx, expandedReels.size))
+            useExpandedList = true
+        } else if ((!isLandscape || !canExpandForLandscape) && useExpandedList) {
+            val expandedIdx = circularRealIndex(expandedPagerState.currentPage, expandedReels.size)
+            val pinnedId = expandedReels.getOrNull(expandedIdx)?.id
+            val fallbackIdx = savedPortraitIndex.coerceIn(0, reels.lastIndex.coerceAtLeast(0))
+            val targetIdx = if (pinnedId != null) {
+                reels.indexOfFirst { it.id == pinnedId }
+                    .takeIf { it >= 0 }
+                    ?: fallbackIdx
+            } else {
+                fallbackIdx
+            }
+            pagerState.scrollToPage(circularStartPage(targetIdx, reels.size))
+            useExpandedList = false
+        }
+    }
+
+    val activeReels = if (useExpandedList && canExpandForLandscape) expandedReels else reels
+    val activePagerState = if (useExpandedList && canExpandForLandscape) expandedPagerState else pagerState
 
     val firstFrameRendered by player.firstFrameRendered.collectAsState()
     val endedSignal by player.endedSignal.collectAsState()
@@ -186,16 +280,16 @@ fun VaultFeedScreen(
         onNsfwExportConfirmChange(exportConfirmAction != null)
     }
 
-    val currentRealIndex = circularRealIndex(pagerState.currentPage, reels.size)
+    val currentRealIndex = circularRealIndex(activePagerState.currentPage, activeReels.size)
 
     // End-proximity prefetching: automatically load next page when within 3 items of the end
-    LaunchedEffect(currentRealIndex, reels.size) {
-        if (reels.isNotEmpty() && currentRealIndex >= reels.size - 3) {
+    LaunchedEffect(currentRealIndex, activeReels.size) {
+        if (activeReels.isNotEmpty() && currentRealIndex >= activeReels.size - 3) {
             onLoadMore()
         }
     }
 
-    LaunchedEffect(pagerState.currentPage) {
+    LaunchedEffect(activePagerState.currentPage) {
         zoomScale = 1f
         zoomOffset = Offset.Zero
         isPaused = false
@@ -205,7 +299,7 @@ fun VaultFeedScreen(
         }
     }
 
-    val currentItem = reels.getOrNull(currentRealIndex)
+    val currentItem = activeReels.getOrNull(currentRealIndex)
     val isCurrentVideo = currentItem?.mediaType == MediaType.VIDEO
     val currentSlideCount = remember(currentItem?.id, currentItem?.carouselPaths, currentItem?.localVideoPath) {
         currentItem?.allMediaPaths()?.size ?: 0
@@ -239,28 +333,28 @@ fun VaultFeedScreen(
     }
 
     // Auto-scroll advances infinitely when toggled ON; otherwise videos loop by default
-    val videoEndedBaseline = remember(currentItem?.id, pagerState.currentPage, isActiveScreen, autoNext) {
+    val videoEndedBaseline = remember(currentItem?.id, activePagerState.currentPage, isActiveScreen, autoNext) {
         endedSignal
     }
-    LaunchedEffect(endedSignal, isCurrentVideo, autoNext, isActiveScreen, reels.size) {
-        if (isCurrentVideo && endedSignal > videoEndedBaseline && autoNext && isActiveScreen && reels.size > 1) {
-            pagerState.animateScrollToPage(pagerState.currentPage + 1)
+    LaunchedEffect(endedSignal, isCurrentVideo, autoNext, isActiveScreen, activeReels.size) {
+        if (isCurrentVideo && endedSignal > videoEndedBaseline && autoNext && isActiveScreen && activeReels.size > 1) {
+            activePagerState.animateScrollToPage(activePagerState.currentPage + 1)
         }
     }
 
     // Auto-scroll single photo items after 3000ms; cancel/restart on swipe or leaving screen
     LaunchedEffect(
-        pagerState.currentPage,
-        pagerState.isScrollInProgress,
+        activePagerState.currentPage,
+        activePagerState.isScrollInProgress,
         currentItem?.id,
         isCurrentSinglePhoto,
         autoNext,
         isActiveScreen,
-        reels.size
+        activeReels.size
     ) {
-        if (isCurrentSinglePhoto && autoNext && isActiveScreen && reels.size > 1 && !pagerState.isScrollInProgress) {
+        if (isCurrentSinglePhoto && autoNext && isActiveScreen && activeReels.size > 1 && !activePagerState.isScrollInProgress) {
             delay(3000L)
-            pagerState.animateScrollToPage(pagerState.currentPage + 1)
+            activePagerState.animateScrollToPage(activePagerState.currentPage + 1)
         }
     }
 
@@ -300,7 +394,7 @@ fun VaultFeedScreen(
         }
     }
 
-    if (reels.isEmpty()) {
+    if (activeReels.isEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -326,23 +420,24 @@ fun VaultFeedScreen(
             .background(VaultColors.PitchBlack)
     ) {
         VerticalPager(
-            state = pagerState,
+            state = activePagerState,
             beyondViewportPageCount = 1,
             userScrollEnabled = zoomScale <= 1.02f,
             modifier = Modifier.fillMaxSize(),
             key = { page ->
-                val realIndex = circularRealIndex(page, reels.size)
-                val id = reels.getOrNull(realIndex)?.id ?: "reel_$realIndex"
+                val realIndex = circularRealIndex(page, activeReels.size)
+                val id = activeReels.getOrNull(realIndex)?.id ?: "reel_$realIndex"
+                val listTag = if (useExpandedList && canExpandForLandscape) "land" else "port"
                 if (sessionKey.isNotBlank()) {
-                    "${sessionKey}_${realIndex}_${id}_$page"
+                    "${sessionKey}_${listTag}_${realIndex}_${id}_$page"
                 } else {
-                    "${id}_$page"
+                    "${listTag}_${id}_$page"
                 }
             }
         ) { page ->
-            val realIndex = circularRealIndex(page, reels.size)
-            val item = reels.getOrNull(realIndex) ?: return@VerticalPager
-            val isCurrent = page == pagerState.currentPage
+            val realIndex = circularRealIndex(page, activeReels.size)
+            val item = activeReels.getOrNull(realIndex) ?: return@VerticalPager
+            val isCurrent = page == activePagerState.currentPage
 
             val slidePaths = remember(item.id, item.carouselPaths, item.localVideoPath) {
                 item.allMediaPaths()
@@ -369,19 +464,19 @@ fun VaultFeedScreen(
                         autoNext,
                         carouselState.currentPage,
                         carouselState.isScrollInProgress,
-                        pagerState.isScrollInProgress,
+                        activePagerState.isScrollInProgress,
                         activeSlideIsVideo,
                         slidePaths.size,
-                        reels.size
+                        activeReels.size
                     ) {
                         if (isCurrent && isActiveScreen && autoNext && !activeSlideIsVideo &&
-                            !carouselState.isScrollInProgress && !pagerState.isScrollInProgress
+                            !carouselState.isScrollInProgress && !activePagerState.isScrollInProgress
                         ) {
                             delay(3000L)
                             if (carouselState.currentPage < slidePaths.size - 1) {
                                 carouselState.animateScrollToPage(carouselState.currentPage + 1)
-                            } else if (reels.size > 1) {
-                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                            } else if (activeReels.size > 1) {
+                                activePagerState.animateScrollToPage(activePagerState.currentPage + 1)
                             }
                         }
                     }
@@ -404,15 +499,15 @@ fun VaultFeedScreen(
                         carouselState.currentPage,
                         activeSlideIsVideo,
                         slidePaths.size,
-                        reels.size
+                        activeReels.size
                     ) {
                         if (isCurrent && isActiveScreen && autoNext && activeSlideIsVideo &&
                             endedSignal > slideEndedBaseline
                         ) {
                             if (carouselState.currentPage < slidePaths.size - 1) {
                                 carouselState.animateScrollToPage(carouselState.currentPage + 1)
-                            } else if (reels.size > 1) {
-                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                            } else if (activeReels.size > 1) {
+                                activePagerState.animateScrollToPage(activePagerState.currentPage + 1)
                             }
                         }
                     }
@@ -486,7 +581,7 @@ fun VaultFeedScreen(
                                 .align(Alignment.BottomCenter)
                                 .zIndex(10f)
                                 .navigationBarsPadding()
-                                .padding(bottom = 108.dp)
+                                .padding(bottom = if (isLandscape) 40.dp else 108.dp)
                                 .shadow(elevation = 4.dp, shape = CircleShape, clip = false)
                                 .background(Color.Black.copy(alpha = 0.56f), CircleShape)
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -702,14 +797,18 @@ fun VaultFeedScreen(
         }
 
         // Bottom-right cluster:
-        // - For videos: auto-hiding Play icon (only while paused) + Mute/Unmute + Three-Dot Menu (...)
-        // - For photos in unified "All" feed: ONLY Three-Dot Menu (...)
+        // - For videos: auto-hiding Play icon (only while paused) + Mute/Unmute + Rotate + Three-Dot Menu (...)
+        // - In landscape on photos: Rotate (back to portrait) + Three-Dot Menu (...)
+        // - For photos in portrait unified "All" feed: ONLY Three-Dot Menu (...)
         if (currentItem != null) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 14.dp, bottom = 102.dp),
+                    .padding(
+                        end = if (isLandscape) 20.dp else 14.dp,
+                        bottom = if (isLandscape) 34.dp else 102.dp
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -750,6 +849,27 @@ fun VaultFeedScreen(
                     }
                 }
 
+                if (isCurrentVideo || isLandscape) {
+                    LiquidGlassIconButton(
+                        onClick = {
+                            activity?.requestedOrientation = if (isLandscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            }
+                        },
+                        size = 40.dp,
+                        fillColor = VaultColors.GlassFillSubtle
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenRotation,
+                            contentDescription = if (isLandscape) "Rotate to portrait" else "Rotate to landscape",
+                            tint = VaultColors.TextPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
                 LiquidGlassIconButton(
                     onClick = { menuReel = currentItem },
                     size = 40.dp,
@@ -779,8 +899,8 @@ fun VaultFeedScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp)
-                    .padding(bottom = 78.dp)
+                    .padding(horizontal = if (isLandscape) 20.dp else 14.dp)
+                    .padding(bottom = if (isLandscape) 12.dp else 78.dp)
                     .fillMaxWidth()
                     .height(20.dp)
                     .pointerInput(durationMs) {
@@ -1071,4 +1191,10 @@ private fun readVideoResolution(path: String): String {
     } finally {
         runCatching { retriever.release() }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

@@ -378,13 +378,21 @@ class BulkImportWorker(
             if (RedditFallbackHelpers.isHttp429Error(okHttpReason)) {
                 delay(LISTING_429_PAUSE_MS)
             }
+            val rssFallbackUrl = BulkImportHelpers.buildRedditRssUrl(
+                handleOrUrl = source.handleOrUrl,
+                sort = sort,
+                itemCount = targetCount,
+                videosOnly = source.redditVideosOnly,
+                host = RedditFallbackHelpers.OLD_REDDIT_HOST
+            )
             val wvResult = RedditWebViewFetcher.fetchSubredditPermalinks(
                 context = applicationContext,
                 listingUrl = oldRedditHtmlUrl,
                 savedCookiesText = savedCookiesText,
                 itemCount = targetCount,
                 videosOnly = source.redditVideosOnly,
-                existingDedupKeys = existingDedupKeys
+                existingDedupKeys = existingDedupKeys,
+                rssFallbackUrl = rssFallbackUrl
             )
             if (wvResult.permalinks.isNotEmpty() || wvResult.skippedDuplicates > 0) {
                 return@runCatching SourceFetchResult(
@@ -630,7 +638,40 @@ class BulkImportWorker(
         post: JSONObject,
         title: String?
     ): RedditWebViewFetcher.DirectMediaHint? {
-        // 1. Hosted reddit_video (secure_media / media)
+        // 1. preview.images[0].variants.mp4.source.url (real MP4 for GIFs & previews)
+        val previewMp4Url = post.optJSONObject("preview")
+            ?.optJSONArray("images")
+            ?.takeIf { it.length() > 0 }
+            ?.optJSONObject(0)
+            ?.optJSONObject("variants")
+            ?.optJSONObject("mp4")
+            ?.optJSONObject("source")
+            ?.optString("url")
+            ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?.let(RedditFallbackHelpers::unescapeHtmlAndJson)
+            ?.trim()
+        if (!previewMp4Url.isNullOrBlank() && RedditFallbackHelpers.isDirectRedditCdnUrl(previewMp4Url)) {
+            return RedditWebViewFetcher.DirectMediaHint(
+                directMediaUrl = previewMp4Url,
+                title = title,
+                isGif = true
+            )
+        }
+
+        // 2. preview.reddit_video_preview fallback_url
+        val previewVideo = post.optJSONObject("preview")?.optJSONObject("reddit_video_preview")
+        if (previewVideo != null) {
+            val url = RedditFallbackHelpers.unescapeHtmlAndJson(previewVideo.optString("fallback_url")).trim()
+            if (url.isNotBlank() && !url.equals("null", true) && RedditFallbackHelpers.isDirectRedditCdnUrl(url)) {
+                return RedditWebViewFetcher.DirectMediaHint(
+                    directMediaUrl = url,
+                    title = title,
+                    isGif = previewVideo.optBoolean("is_gif", false)
+                )
+            }
+        }
+
+        // 3. Hosted reddit_video (media / secure_media)
         val secureVid = post.optJSONObject("secure_media")?.optJSONObject("reddit_video")
         val plainVid = post.optJSONObject("media")?.optJSONObject("reddit_video")
         val redditVideo = listOfNotNull(secureVid, plainVid).firstOrNull {
@@ -647,20 +688,7 @@ class BulkImportWorker(
             }
         }
 
-        // 2. preview.reddit_video_preview fallback_url
-        val previewVideo = post.optJSONObject("preview")?.optJSONObject("reddit_video_preview")
-        if (previewVideo != null) {
-            val url = RedditFallbackHelpers.unescapeHtmlAndJson(previewVideo.optString("fallback_url")).trim()
-            if (url.isNotBlank() && !url.equals("null", true) && RedditFallbackHelpers.isDirectRedditCdnUrl(url)) {
-                return RedditWebViewFetcher.DirectMediaHint(
-                    directMediaUrl = url,
-                    title = title,
-                    isGif = previewVideo.optBoolean("is_gif", false)
-                )
-            }
-        }
-
-        // 3. Single gallery AnimatedImage entry (media_metadata[id].s.mp4 / .gif)
+        // 4. media_metadata.<id>.s.mp4 (when e == "AnimatedImage") — fallback to s.gif only if no mp4 exists
         val mediaMetadata = post.optJSONObject("media_metadata")
         if (mediaMetadata != null) {
             val galleryItems = post.optJSONObject("gallery_data")?.optJSONArray("items")
@@ -669,27 +697,38 @@ class BulkImportWorker(
                 val onlyId = galleryItems?.optJSONObject(0)?.optString("media_id").orEmpty()
                     .ifBlank { mediaMetadata.keys().takeIf { it.hasNext() }?.next().orEmpty() }
                 val meta = mediaMetadata.optJSONObject(onlyId)
+                val isAnimated = meta?.optString("e").equals("AnimatedImage", ignoreCase = true)
                 val src = meta?.optJSONObject("s")
                 val mp4 = src?.optString("mp4")?.let(RedditFallbackHelpers::unescapeHtmlAndJson)?.trim()
                     ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 val gif = src?.optString("gif")?.let(RedditFallbackHelpers::unescapeHtmlAndJson)?.trim()
                     ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-                val animUrl = mp4 ?: gif
+                val animUrl = mp4 ?: if (isAnimated) gif else null
                 if (animUrl != null && RedditFallbackHelpers.isDirectRedditCdnUrl(animUrl)) {
                     return RedditWebViewFetcher.DirectMediaHint(
                         directMediaUrl = animUrl,
                         title = title,
-                        isGif = mp4 == null
+                        isGif = true
                     )
                 }
             }
         }
 
-        // 4. Direct destination URL (i.redd.it, v.redd.it, redgifs.com, i.imgur.com .mp4/.gifv/.gif, etc.)
+        // 5. Direct destination URL — rewrite i.imgur.com/<id>.gifv or .gif -> .mp4; skip static preview.redd.it
         val rawUrl = post.optString("url_overridden_by_dest").ifBlank { post.optString("url") }
             .let(RedditFallbackHelpers::unescapeHtmlAndJson)
             .trim()
-        if (RedditFallbackHelpers.isDirectRedditCdnUrl(rawUrl)) {
+        val imgurMp4 = RedditFallbackHelpers.rewriteImgurGifToMp4(rawUrl)
+        if (imgurMp4 != null) {
+            return RedditWebViewFetcher.DirectMediaHint(
+                directMediaUrl = imgurMp4,
+                title = title,
+                isGif = true
+            )
+        }
+        if (RedditFallbackHelpers.isDirectRedditCdnUrl(rawUrl) &&
+            !RedditFallbackHelpers.isStaticRedditPreviewUrl(rawUrl)
+        ) {
             val cleanLower = rawUrl.lowercase().substringBefore('?')
             return RedditWebViewFetcher.DirectMediaHint(
                 directMediaUrl = rawUrl,

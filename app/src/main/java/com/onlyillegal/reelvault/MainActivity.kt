@@ -278,6 +278,7 @@ class MainActivity : FragmentActivity() {
                 var nsfwFilter by remember { mutableStateOf(MediaFilter.ALL) }
                 var isFullscreen by remember { mutableStateOf(false) }
                 var isLandscapeFullscreen by remember { mutableStateOf(false) }
+                var isFeedLandscape by remember { mutableStateOf(false) }
                 var showInAppBrowser by remember { mutableStateOf(false) }
                 var showBrowserYoutubeMode by remember { mutableStateOf(false) }
                 var showBulkImport by remember { mutableStateOf(false) }
@@ -345,16 +346,26 @@ class MainActivity : FragmentActivity() {
                 // Track viewer & watch-screen modes
                 val inWatchVideo = (activeTab == VaultTab.SFW && sfwViewMode is SectionViewMode.WatchVideo) ||
                     (activeTab == VaultTab.NSFW && isNsfwUnlocked && nsfwViewMode is SectionViewMode.WatchVideo)
+                val inFeedViewer = (activeTab == VaultTab.SFW &&
+                    (sfwViewMode is SectionViewMode.AllViewer ||
+                        sfwViewMode is SectionViewMode.ShuffledViewer ||
+                        sfwViewMode is SectionViewMode.VideoViewer)) ||
+                    (activeTab == VaultTab.NSFW && isNsfwUnlocked &&
+                        (nsfwViewMode is SectionViewMode.AllViewer ||
+                            nsfwViewMode is SectionViewMode.ShuffledViewer ||
+                            nsfwViewMode is SectionViewMode.VideoViewer))
                 val inAnyViewer = (activeTab == VaultTab.SFW && sfwViewMode !is SectionViewMode.Grid) ||
                     (activeTab == VaultTab.NSFW && isNsfwUnlocked && nsfwViewMode !is SectionViewMode.Grid)
 
-                LaunchedEffect(inAnyViewer, inWatchVideo) {
+                LaunchedEffect(inAnyViewer, inWatchVideo, inFeedViewer) {
                     if (!inAnyViewer && isFullscreen) isFullscreen = false
                     if (!inWatchVideo && isLandscapeFullscreen) isLandscapeFullscreen = false
+                    if (!inFeedViewer && isFeedLandscape) isFeedLandscape = false
                 }
 
                 // Toggle orientation & immersive sticky system bars cleanly for fullscreen landscape
-                LaunchedEffect(isFullscreen, isLandscapeFullscreen) {
+                LaunchedEffect(isFullscreen, isLandscapeFullscreen, inFeedViewer) {
+                    if (inFeedViewer) return@LaunchedEffect
                     requestedOrientation = if (isLandscapeFullscreen) {
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     } else {
@@ -374,6 +385,7 @@ class MainActivity : FragmentActivity() {
                 BackHandler(enabled = inAnyViewer && !inWatchVideo) {
                     isFullscreen = false
                     isLandscapeFullscreen = false
+                    isFeedLandscape = false
                     if (activeTab == VaultTab.SFW) sfwViewMode = SectionViewMode.Grid
                     if (activeTab == VaultTab.NSFW) nsfwViewMode = SectionViewMode.Grid
                 }
@@ -1071,6 +1083,7 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                 },
                                                 onCopyLink = ::showToast,
+                                                onLandscapeChange = { isFeedLandscape = it },
                                                 onNsfwExportConfirmChange = {}
                                             )
                                         }
@@ -1102,6 +1115,7 @@ class MainActivity : FragmentActivity() {
                                                 }
                                             },
                                             onCopyLink = ::showToast,
+                                            onLandscapeChange = { isFeedLandscape = it },
                                             onNsfwExportConfirmChange = {}
                                         )
                                     }
@@ -1132,6 +1146,8 @@ class MainActivity : FragmentActivity() {
                                                 }
                                             },
                                             onCopyLink = ::showToast,
+                                            landscapeExtraReels = sfwLongVideos,
+                                            onLandscapeChange = { isFeedLandscape = it },
                                             onNsfwExportConfirmChange = {}
                                         )
                                     }
@@ -1300,6 +1316,7 @@ class MainActivity : FragmentActivity() {
                                                         }
                                                     },
                                                     onCopyLink = ::showToast,
+                                                    onLandscapeChange = { isFeedLandscape = it },
                                                     onNsfwExportConfirmChange = { nsfwExportConfirmOpen = it }
                                                 )
                                             }
@@ -1331,6 +1348,7 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                 },
                                                 onCopyLink = ::showToast,
+                                                onLandscapeChange = { isFeedLandscape = it },
                                                 onNsfwExportConfirmChange = { nsfwExportConfirmOpen = it }
                                             )
                                         }
@@ -1361,6 +1379,8 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                 },
                                                 onCopyLink = ::showToast,
+                                                landscapeExtraReels = nsfwLongVideos,
+                                                onLandscapeChange = { isFeedLandscape = it },
                                                 onNsfwExportConfirmChange = { nsfwExportConfirmOpen = it }
                                             )
                                         }
@@ -1629,7 +1649,7 @@ class MainActivity : FragmentActivity() {
                         val browserHidesDock = showInAppBrowser && !showBrowserYoutubeMode
                         val bulkImportHidesDock = activeTab == VaultTab.ADD && showBulkImport
                         val showDockAndMiniPlayer =
-                            !isFullscreen && !isLandscapeFullscreen && !inWatchVideo && !browserHidesDock && !bulkImportHidesDock && !showNowPlaying
+                            !isFullscreen && !isLandscapeFullscreen && !isFeedLandscape && !inWatchVideo && !browserHidesDock && !bulkImportHidesDock && !showNowPlaying
                         AnimatedVisibility(
                             visible = showDockAndMiniPlayer,
                             enter = fadeIn(),
@@ -1658,6 +1678,7 @@ class MainActivity : FragmentActivity() {
                                     onSelectTab = { tab ->
                                         isFullscreen = false
                                         isLandscapeFullscreen = false
+                                        isFeedLandscape = false
                                         showInAppBrowser = false
                                         showBrowserYoutubeMode = false
                                         showBulkImport = false

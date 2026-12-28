@@ -207,13 +207,25 @@ class BulkImportHelpersTest {
             )
         )
         assertEquals(
-            "Queued 14/40 (r/sub1: 10, r/sub2: 2, r/sub3: 2, r/sub4: 0) · 3 duplicates skipped · r/sub4: HTTP 403",
+            "Queued 14/40 (r/sub1: 10, r/sub2: 2, r/sub3: 2) · 3 duplicates skipped · r/sub4: HTTP 403",
             BulkImportHelpers.buildSummaryMessage(
                 addedCount = 14,
                 skippedCount = 3,
                 targetCategory = VaultCategory.SFW,
                 failedSources = 1,
                 failureDetails = listOf("r/sub4: HTTP 403"),
+                requestedCount = 40,
+                sourceCounts = listOf("r/sub1" to 10, "r/sub2" to 2, "r/sub3" to 2, "r/sub4" to 0)
+            )
+        )
+        assertEquals(
+            "Queued 14/40 (r/sub1: 10, r/sub2: 2, r/sub3: 2) · r/sub4: OkHttp 403, WebView HTTP 429",
+            BulkImportHelpers.buildSummaryMessage(
+                addedCount = 14,
+                skippedCount = 0,
+                targetCategory = VaultCategory.SFW,
+                failedSources = 1,
+                failureDetails = listOf("r/sub4: OkHttp 403, WebView HTTP 429"),
                 requestedCount = 40,
                 sourceCounts = listOf("r/sub1" to 10, "r/sub2" to 2, "r/sub3" to 2, "r/sub4" to 0)
             )

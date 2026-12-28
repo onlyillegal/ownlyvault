@@ -365,17 +365,21 @@ class DownloadScheduler(
      */
     suspend fun enqueueResolvedItem(
         rawUrl: String,
-        category: VaultCategory
+        category: VaultCategory,
+        directMediaUrl: String? = null,
+        mediaTitle: String? = null,
+        isGif: Boolean = false
     ): Boolean {
         val url = (UrlUtils.extractFirstUrl(rawUrl) ?: rawUrl).trim()
         if (!UrlUtils.isValidHttpUrl(url)) return false
 
         val taskId = UUID.randomUUID().toString()
         val platform = UrlUtils.inferPlatform(url)
+        val cleanTitle = mediaTitle?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
         val displayTitle = when (category) {
             VaultCategory.NSFW -> "Private clip"
-            VaultCategory.MUSIC -> "$platform track"
-            VaultCategory.SFW -> "$platform clip"
+            VaultCategory.MUSIC -> cleanTitle ?: "$platform track"
+            VaultCategory.SFW -> cleanTitle ?: "$platform clip"
         }
         taskDao.upsert(
             DownloadTaskEntity(
@@ -391,7 +395,10 @@ class DownloadScheduler(
         dispatchWork(
             taskId = taskId,
             url = url,
-            category = category
+            category = category,
+            directMediaUrl = directMediaUrl,
+            mediaTitle = cleanTitle,
+            isGif = isGif
         )
         return true
     }
@@ -403,7 +410,10 @@ class DownloadScheduler(
         referer: String? = null,
         userAgent: String? = null,
         cookieHeader: String? = null,
-        exportToGalleryOnly: Boolean = false
+        exportToGalleryOnly: Boolean = false,
+        directMediaUrl: String? = null,
+        mediaTitle: String? = null,
+        isGif: Boolean = false
     ) {
         val pairs = buildList<Pair<String, Any?>> {
             add(DownloadWorker.KEY_TASK_ID to taskId)
@@ -413,6 +423,9 @@ class DownloadScheduler(
             if (!referer.isNullOrBlank()) add(DownloadWorker.KEY_REFERER to referer)
             if (!userAgent.isNullOrBlank()) add(DownloadWorker.KEY_USER_AGENT to userAgent)
             if (!cookieHeader.isNullOrBlank()) add(DownloadWorker.KEY_COOKIE_HEADER to cookieHeader.take(4096))
+            if (!directMediaUrl.isNullOrBlank()) add(DownloadWorker.KEY_DIRECT_MEDIA_URL to directMediaUrl.take(2048))
+            if (!mediaTitle.isNullOrBlank()) add(DownloadWorker.KEY_MEDIA_TITLE to mediaTitle.take(120))
+            if (isGif) add(DownloadWorker.KEY_IS_GIF to true)
         }
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setConstraints(

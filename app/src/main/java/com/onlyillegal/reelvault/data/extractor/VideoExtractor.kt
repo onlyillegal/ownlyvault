@@ -15,7 +15,9 @@ data class ExtractedMedia(
 
 class ExtractorException(
     message: String,
-    val fullLog: String
+    val fullLog: String,
+    val retryAfterMs: Long? = null,
+    val isRateLimited: Boolean = false
 ) : Exception(message)
 
 interface VideoExtractor {
@@ -31,7 +33,9 @@ interface VideoExtractor {
         cookieHeaderOverride: String? = null,
         audioOnly: Boolean = false,
         onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit,
-        onTitleResolved: (title: String) -> Unit = {}
+        onTitleResolved: (title: String) -> Unit = {},
+        directMediaUrl: String? = null,
+        directMediaIsGif: Boolean = false
     ): Result<ExtractedMedia>
 
     fun cancel(taskId: String)

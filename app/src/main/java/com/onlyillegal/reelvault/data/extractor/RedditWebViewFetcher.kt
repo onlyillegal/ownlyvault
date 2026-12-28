@@ -35,20 +35,29 @@ import kotlin.coroutines.resume
 object RedditWebViewFetcher {
 
     private const val PER_PAGE_TIMEOUT_MS = 15_000L
-    private const val MAX_PAGES = 5
-    private const val PAGE_DELAY_MS = 350L
+    private const val MAX_PAGES = 8
+    private const val PAGE_DELAY_MS = 1_200L
+
+    data class DirectMediaHint(
+        val directMediaUrl: String? = null,
+        val title: String? = null,
+        val isGif: Boolean = false
+    )
 
     data class ListingResult(
         val permalinks: List<String>,
         val error: String?,
-        val skippedDuplicates: Int = 0
+        val skippedDuplicates: Int = 0,
+        val mediaHints: Map<String, DirectMediaHint> = emptyMap()
     )
 
     private data class ParsedItem(
         val permalink: String,
         val isVideo: Boolean,
         val isImage: Boolean,
-        val isSelf: Boolean
+        val isSelf: Boolean,
+        val directMediaUrl: String? = null,
+        val title: String? = null
     )
 
     private sealed interface PageOutcome {
@@ -134,7 +143,11 @@ object RedditWebViewFetcher {
                             errorResponse: WebResourceResponse?
                         ) {
                             if (request?.isForMainFrame == true) {
-                                lastMainFrameHttpCode.set(errorResponse?.statusCode ?: 0)
+                                val code = errorResponse?.statusCode ?: 0
+                                lastMainFrameHttpCode.set(code)
+                                if (code == 429) {
+                                    activePageCallback.get()?.invoke(PageOutcome.Err("HTTP 429"))
+                                }
                             }
                         }
 
@@ -161,6 +174,7 @@ object RedditWebViewFetcher {
             }
 
             val collected = LinkedHashSet<String>()
+            val mediaHints = LinkedHashMap<String, DirectMediaHint>()
             val seenDedupKeys = HashSet<String>(existingDedupKeys)
             val countedDuplicateKeys = HashSet<String>()
             val visitedPageUrls = HashSet<String>()
@@ -235,6 +249,19 @@ object RedditWebViewFetcher {
                                 seenDedupKeys.add(dedupKey)
                             }
                             collected.add(normalized)
+                            if (!item.directMediaUrl.isNullOrBlank() || !item.title.isNullOrBlank()) {
+                                mediaHints[normalized] = DirectMediaHint(
+                                    directMediaUrl = item.directMediaUrl?.takeIf {
+                                        RedditFallbackHelpers.isDirectRedditCdnUrl(it)
+                                    },
+                                    title = item.title?.take(120)?.takeIf { it.isNotBlank() },
+                                    isGif = item.directMediaUrl?.let {
+                                        it.lowercase().substringBefore('?').let { p ->
+                                            p.endsWith(".gif") || p.endsWith(".gifv")
+                                        }
+                                    } ?: false
+                                )
+                            }
                         }
 
                         if (collected.size >= cap) break
@@ -248,10 +275,10 @@ object RedditWebViewFetcher {
             }
 
             when {
-                collected.isNotEmpty() -> ListingResult(collected.toList(), null, skippedDuplicates)
-                skippedDuplicates > 0 -> ListingResult(emptyList(), null, skippedDuplicates)
-                lastError != null -> ListingResult(emptyList(), lastError, skippedDuplicates)
-                else -> ListingResult(emptyList(), "0 posts", skippedDuplicates)
+                collected.isNotEmpty() -> ListingResult(collected.toList(), null, skippedDuplicates, mediaHints)
+                skippedDuplicates > 0 -> ListingResult(emptyList(), null, skippedDuplicates, mediaHints)
+                lastError != null -> ListingResult(emptyList(), lastError, skippedDuplicates, mediaHints)
+                else -> ListingResult(emptyList(), "0 posts", skippedDuplicates, mediaHints)
             }
         } catch (_: Throwable) {
             ListingResult(emptyList(), "error")
@@ -405,9 +432,11 @@ object RedditWebViewFetcher {
                 cleanUrl.indexOf('/gallery/') !== -1 ||
                 /\.(jpg|jpeg|png|webp|heic)$/.test(cleanUrl)
               );
+              var titleText = titleAnchor ? ((titleAnchor.innerText || titleAnchor.textContent || '').trim()) : '';
               items.push({
                 permalink: permalink,
                 url: url,
+                title: titleText.slice(0, 120),
                 isVideo: isVideo,
                 isImage: isImage,
                 isSelf: isSelf
@@ -459,12 +488,19 @@ object RedditWebViewFetcher {
                     val obj = itemsArray.optJSONObject(i) ?: continue
                     val permalink = obj.optString("permalink").trim()
                     if (permalink.isEmpty()) continue
+                    val rawMediaUrl = obj.optString("url")
+                        .let(RedditFallbackHelpers::unescapeHtmlAndJson)
+                        .trim()
+                        .takeIf { RedditFallbackHelpers.isDirectRedditCdnUrl(it) }
+                    val rawTitle = obj.optString("title").trim().take(120).takeIf { it.isNotEmpty() }
                     add(
                         ParsedItem(
                             permalink = permalink,
                             isVideo = obj.optBoolean("isVideo", false),
                             isImage = obj.optBoolean("isImage", false),
-                            isSelf = obj.optBoolean("isSelf", false)
+                            isSelf = obj.optBoolean("isSelf", false),
+                            directMediaUrl = rawMediaUrl,
+                            title = rawTitle
                         )
                     )
                 }

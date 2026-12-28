@@ -352,4 +352,121 @@ object RedditFallbackHelpers {
 
         return UrlUtils.inferExtensionFromUrl(urlStr, defaultExt)
     }
+
+    const val MAX_RETRY_AFTER_MS = 30_000L
+
+    /**
+     * Parses an HTTP `Retry-After` header (integer seconds) and clamps it to `[1s, 30s]`.
+     * Returns `null` when absent or unparseable.
+     */
+    fun parseRetryAfterMs(headerValue: String?): Long? {
+        val raw = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val seconds = raw.toLongOrNull() ?: return null
+        if (seconds <= 0L) return null
+        return (seconds * 1_000L).coerceIn(1_000L, MAX_RETRY_AFTER_MS)
+    }
+
+    /**
+     * Detects HTTP 429 / rate-limit errors from yt-dlp stderr, OkHttp status messages, or WebView errors.
+     */
+    fun isHttp429Error(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        val lower = raw.lowercase()
+        return lower.contains("too many requests") ||
+            lower.contains("rate-limited") ||
+            lower.contains("rate limited") ||
+            lower.contains("http error 429") ||
+            lower.contains("http 429") ||
+            Regex("""\b429\b""").containsMatchIn(lower)
+    }
+
+    /**
+     * Resolves an explicit `https://old.reddit.com/.../.json?raw_json=1` URL for WebView JS fetch.
+     * Never returns a relative or `null/.json...` URL.
+     */
+    fun resolveExplicitRedditJsonUrl(canonicalPostUrl: String?, fallbackUrl: String): String? {
+        val candidate = canonicalPostUrl?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals("null", ignoreCase = true)
+        } ?: fallbackUrl.trim()
+        if (candidate.isBlank() || candidate.equals("null", ignoreCase = true)) return null
+        if (!candidate.startsWith("http://", ignoreCase = true) &&
+            !candidate.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        val jsonUrl = toOldRedditJsonUrl(candidate)
+        if (!jsonUrl.startsWith("https://", ignoreCase = true) &&
+            !jsonUrl.startsWith("http://", ignoreCase = true)
+        ) {
+            return null
+        }
+        if (jsonUrl.contains("null/.json", ignoreCase = true) ||
+            jsonUrl.contains("://null", ignoreCase = true)
+        ) {
+            return null
+        }
+        val host = runCatching { URI(jsonUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (!host.contains("reddit.com")) return null
+        return jsonUrl
+    }
+
+    /**
+     * Returns true when [url] already points directly to a media CDN asset (`i.redd.it`, `v.redd.it`,
+     * `preview.redd.it`, `redgifs.com`, `i.imgur.com` media, or direct `.mp4`/`.webm`/`.gif`/`.gifv`/image)
+     * rather than a `reddit.com/r/.../comments/...` post permalink.
+     */
+    fun isDirectRedditCdnUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val cleaned = unescapeHtmlAndJson(url).trim()
+        if (!cleaned.startsWith("http://", true) && !cleaned.startsWith("https://", true)) return false
+        val uri = runCatching { URI(cleaned) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path.orEmpty().lowercase()
+
+        if (host.contains("reddit.com") && path.contains("/comments/")) return false
+        if (host.contains("redgifs.com")) return true
+        if (host == "i.redd.it" || host == "v.redd.it" || host == "preview.redd.it" || host == "external-preview.redd.it") {
+            return true
+        }
+        if (host == "i.imgur.com" && (
+                path.endsWith(".mp4") ||
+                    path.endsWith(".gifv") ||
+                    path.endsWith(".gif") ||
+                    path.endsWith(".webm") ||
+                    path.endsWith(".jpg") ||
+                    path.endsWith(".jpeg") ||
+                    path.endsWith(".png") ||
+                    path.endsWith(".webp")
+                )
+        ) {
+            return true
+        }
+        return UrlUtils.isDirectMediaUrl(cleaned) ||
+            UrlUtils.isDirectImageUrl(cleaned) ||
+            isGifvUrl(cleaned)
+    }
+
+    /**
+     * Returns true when [url] is a direct `v.redd.it/.../DASH_*.mp4` or `CMAF_*.mp4` fallback video stream
+     * where audio lives on a sibling URL on `v.redd.it` and should be probed + muxed.
+     */
+    fun isVRedditFallbackVideoUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val cleaned = unescapeHtmlAndJson(url).trim()
+        val uri = runCatching { URI(cleaned) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path.orEmpty().lowercase()
+        return host == "v.redd.it" && (path.endsWith(".mp4") || path.contains("dash_") || path.contains("cmaf_"))
+    }
+
+    /**
+     * Returns true for a bare `https://v.redd.it/<id>` link (not a direct `.mp4` stream).
+     */
+    fun isBareVRedditUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val cleaned = unescapeHtmlAndJson(url).trim()
+        val uri = runCatching { URI(cleaned) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        return host == "v.redd.it" && !isVRedditFallbackVideoUrl(cleaned)
+    }
 }

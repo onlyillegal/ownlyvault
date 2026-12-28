@@ -9,6 +9,7 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,16 +28,32 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.random.Random
 
 class YtDlpVideoExtractor(
     private val context: Context
 ) : VideoExtractor {
 
     private val initMutex = Mutex()
+    private val redditMetaMutex = Mutex()
     private val activeProcessIds = ConcurrentHashMap<String, MutableSet<String>>()
 
     @Volatile
+    private var lastRedditMetaLookupAtMs = 0L
+
+    @Volatile
     private var initialized = false
+
+    private suspend fun paceRedditMetadataLookup() {
+        redditMetaMutex.withLock {
+            val minSpacingMs = 1_800L + Random.nextLong(0L, 700L)
+            val elapsed = System.currentTimeMillis() - lastRedditMetaLookupAtMs
+            if (lastRedditMetaLookupAtMs > 0L && elapsed < minSpacingMs) {
+                delay(minSpacingMs - elapsed)
+            }
+            lastRedditMetaLookupAtMs = System.currentTimeMillis()
+        }
+    }
 
     override fun processIdFor(taskId: String): String = "rv_dl_$taskId"
 
@@ -113,7 +130,9 @@ class YtDlpVideoExtractor(
         cookieHeaderOverride: String?,
         audioOnly: Boolean,
         onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit,
-        onTitleResolved: (title: String) -> Unit
+        onTitleResolved: (title: String) -> Unit,
+        directMediaUrl: String?,
+        directMediaIsGif: Boolean
     ): Result<ExtractedMedia> = withContext(Dispatchers.IO) {
         val logBuilder = StringBuilder()
         val platform = UrlUtils.inferPlatform(url)
@@ -234,13 +253,18 @@ class YtDlpVideoExtractor(
                             anonAudioSawAuthError = true
                             logBuilder.appendLine("Detected auth/login/private/age-restricted error — authenticated fallback allowed.")
                         }
+                        if (UrlUtils.isRedditUrl(url) && RedditFallbackHelpers.isHttp429Error(msg)) {
+                            logBuilder.appendLine("HTTP 429 rate-limited — skipping instant yt-dlp retry.")
+                            break
+                        }
                     } finally {
                         tempCookieCopy?.delete()
                     }
                 }
 
                 val summary = buildFriendlyErrorSummary(platform, lastAudioErr?.message, validCookies != null)
-                throw ExtractorException(summary, logBuilder.toString())
+                val is429 = UrlUtils.isRedditUrl(url) && RedditFallbackHelpers.isHttp429Error(lastAudioErr?.message)
+                throw ExtractorException(summary, logBuilder.toString(), isRateLimited = is429)
             }
 
             // 1. Direct Image / GIF fast path (zero compression, untouched original bytes)
@@ -276,7 +300,38 @@ class YtDlpVideoExtractor(
                 if (out != null) return@runCatching out
             }
 
+            // 2b. Direct media CDN fast path (from Bulk Import listing metadata — avoids hitting reddit.com)
+            val cleanDirectUrl = directMediaUrl?.let(RedditFallbackHelpers::unescapeHtmlAndJson)?.trim()
+                ?.takeIf { it.isNotBlank() && RedditFallbackHelpers.isDirectRedditCdnUrl(it) }
+            if (cleanDirectUrl != null) {
+                logBuilder.appendLine("[Strategy] Direct media CDN download (skipping reddit.com): $cleanDirectUrl")
+                val cdnMedia = tryDirectRedditCdnDownload(
+                    mediaUrl = cleanDirectUrl,
+                    isGif = directMediaIsGif,
+                    jobDir = jobDir,
+                    taskId = taskId,
+                    platform = platform,
+                    cookieHeader = cookieHeader,
+                    cookiesText = validCookies?.let { runCatching { it.readText() }.getOrNull() },
+                    referer = referer,
+                    userAgent = userAgent,
+                    onProgress = onProgress,
+                    onTitleResolved = onTitleResolved,
+                    titleEmitted = titleEmitted,
+                    logBuilder = logBuilder
+                )
+                if (cdnMedia != null) {
+                    return@runCatching cdnMedia
+                }
+                logBuilder.appendLine("[Strategy] Direct media CDN download failed — falling back to post permalink")
+                jobDir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+
             // 3. Primary yt-dlp execution (with platform-specific strategy & fallbacks)
+            val isRedditPermalink = UrlUtils.isRedditUrl(url) && !RedditFallbackHelpers.isDirectRedditCdnUrl(url)
+            if (isRedditPermalink) {
+                paceRedditMetadataLookup()
+            }
             ensureInitialized()
             onProgress(0f, 0L, "Extracting")
             logBuilder.appendLine("yt-dlp version: ${currentVersion() ?: "unknown"}")
@@ -287,6 +342,8 @@ class YtDlpVideoExtractor(
             var lastError: Throwable? = null
             var noVideoFormatsDetected = false
             var anonSawAuthError = false
+            var sawHttp429 = false
+            var rateLimitRetryAfterMs: Long? = null
 
             for ((idx, plan) in attempts.withIndex()) {
                 currentCoroutineContext().ensureActive()
@@ -347,6 +404,11 @@ class YtDlpVideoExtractor(
                         anonSawAuthError = true
                         logBuilder.appendLine("Detected auth/login/private/age-restricted error — authenticated fallback allowed.")
                     }
+                    if (UrlUtils.isRedditUrl(url) && RedditFallbackHelpers.isHttp429Error(msg)) {
+                        sawHttp429 = true
+                        logBuilder.appendLine("HTTP 429 rate-limited — skipping instant yt-dlp retry and moving to fallback/backoff.")
+                        break
+                    }
                     if (msg.contains("No video formats found", ignoreCase = true) ||
                         msg.contains("There is no video in this post", ignoreCase = true)
                     ) {
@@ -381,6 +443,12 @@ class YtDlpVideoExtractor(
                         onProgress = onProgress,
                         onTitleResolved = onTitleResolved,
                         titleEmitted = titleEmitted,
+                        onRateLimit = { retryAfterMs ->
+                            sawHttp429 = true
+                            if (retryAfterMs != null) {
+                                rateLimitRetryAfterMs = retryAfterMs
+                            }
+                        },
                         logBuilder = logBuilder
                     )
                 } finally {
@@ -425,14 +493,20 @@ class YtDlpVideoExtractor(
 
             // All strategies failed — surface concise message + FULL copyable log
             jobDir.deleteRecursively()
-            val summary = if (!igFailureReason.isNullOrBlank() &&
-                (noVideoFormatsDetected || UrlUtils.isInstagramUrl(url))
-            ) {
-                igFailureReason
-            } else {
-                buildFriendlyErrorSummary(platform, lastError?.message, validCookies != null)
+            val summary = when {
+                sawHttp429 && UrlUtils.isRedditUrl(url) ->
+                    "Reddit rate-limited request (HTTP 429) — retrying shortly"
+                !igFailureReason.isNullOrBlank() && (noVideoFormatsDetected || UrlUtils.isInstagramUrl(url)) ->
+                    igFailureReason
+                else ->
+                    buildFriendlyErrorSummary(platform, lastError?.message, validCookies != null)
             }
-            throw ExtractorException(summary, logBuilder.toString().trim())
+            throw ExtractorException(
+                message = summary,
+                fullLog = logBuilder.toString().trim(),
+                retryAfterMs = rateLimitRetryAfterMs,
+                isRateLimited = sawHttp429
+            )
         }.onFailure { err ->
             if (err is CancellationException) {
                 runCatching { jobDir.deleteRecursively() }
@@ -788,6 +862,119 @@ class YtDlpVideoExtractor(
         return null
     }
 
+    private suspend fun tryDirectRedditCdnDownload(
+        mediaUrl: String,
+        isGif: Boolean,
+        jobDir: File,
+        taskId: String,
+        platform: String,
+        cookieHeader: String?,
+        cookiesText: String?,
+        referer: String?,
+        userAgent: String?,
+        onProgress: (Float, Long, String) -> Unit,
+        onTitleResolved: (String) -> Unit,
+        titleEmitted: AtomicBoolean,
+        logBuilder: StringBuilder
+    ): ExtractedMedia? {
+        fun log(msg: String) {
+            synchronized(logBuilder) {
+                logBuilder.appendLine("[RedditCDN] $msg")
+            }
+        }
+
+        // 1. Redgifs URL -> direct Redgifs v2 API (never hits reddit.com)
+        if (RedditFallbackHelpers.isRedgifsUrl(mediaUrl)) {
+            return tryDownloadRedgifs(
+                redgifsUrl = mediaUrl,
+                jobDir = jobDir,
+                taskId = taskId,
+                title = filenameTitleFromUrl(mediaUrl, "$platform clip"),
+                platform = platform,
+                allowYtDlpFallback = false,
+                onProgress = onProgress,
+                onTitleResolved = onTitleResolved,
+                titleEmitted = titleEmitted,
+                log = ::log,
+                logBuilder = logBuilder
+            )
+        }
+
+        // 2. Direct v.redd.it fallback video stream -> download + probe sibling audio + mux
+        if (RedditFallbackHelpers.isVRedditFallbackVideoUrl(mediaUrl)) {
+            val pseudoJson = JSONObject()
+                .put("fallback_url", mediaUrl)
+                .put("is_gif", isGif)
+            return downloadRedditVideoStream(
+                redditVideo = pseudoJson,
+                sourceLabel = "direct_vreddit_cdn",
+                jobDir = jobDir,
+                taskId = taskId,
+                title = "$platform clip",
+                cookiesText = cookiesText,
+                onProgress = onProgress,
+                log = ::log
+            )
+        }
+
+        // 3. Direct image / GIF (i.redd.it, preview.redd.it, i.imgur.com/*.gif, etc.)
+        if (UrlUtils.isDirectImageUrl(mediaUrl)) {
+            val out = downloadDirectImage(mediaUrl, jobDir, taskId, 0, cookieHeader, referer, userAgent)
+            if (out != null) {
+                val isVideo = out.extension.lowercase() in videoExts
+                return ExtractedMedia(
+                    mediaType = if (isVideo) MediaType.VIDEO else MediaType.PHOTO,
+                    mediaFiles = listOf(out),
+                    thumbFile = if (isVideo) null else out,
+                    title = filenameTitleFromUrl(mediaUrl, if (isVideo) "$platform clip" else "$platform photo"),
+                    platform = platform,
+                    durationMs = if (isVideo) runCatching { readDurationMs(out) }.getOrDefault(0L) else 0L,
+                    fileSizeBytes = out.length()
+                )
+            }
+        }
+
+        // 4. Direct .gifv -> .mp4 (i.imgur.com/*.gifv)
+        val gifvMp4Url = RedditFallbackHelpers.gifvToMp4Url(mediaUrl)
+        if (gifvMp4Url != null) {
+            val out = downloadDirectVideo(gifvMp4Url, jobDir, taskId, platform, cookieHeader, referer, userAgent, onProgress)
+            if (out != null) return out
+        }
+
+        // 5. Direct .mp4 / .webm / .mov / .m4v
+        if (UrlUtils.isDirectMediaUrl(mediaUrl)) {
+            val out = downloadDirectVideo(mediaUrl, jobDir, taskId, platform, cookieHeader, referer, userAgent, onProgress)
+            if (out != null) return out
+        }
+
+        // 6. Bare v.redd.it/<id> -> single direct yt-dlp hit on v.redd.it (no reddit.com API call)
+        if (RedditFallbackHelpers.isBareVRedditUrl(mediaUrl)) {
+            return runCatching {
+                ensureInitialized()
+                executeYtDlpAttempt(
+                    url = mediaUrl,
+                    taskId = taskId,
+                    jobDir = jobDir,
+                    platform = platform,
+                    cookiesFile = null,
+                    extraArgs = listOf("--user-agent" to browserUserAgent),
+                    useFaststart = true,
+                    referer = null,
+                    userAgent = browserUserAgent,
+                    cookieHeader = null,
+                    onProgress = onProgress,
+                    onTitleResolved = onTitleResolved,
+                    titleEmitted = titleEmitted,
+                    logBuilder = logBuilder
+                )
+            }.onFailure { err ->
+                log("Direct bare v.redd.it yt-dlp failed: ${err.message}")
+            }.getOrNull()
+        }
+
+        return null
+    }
+
     private suspend fun tryRedditJsonFallback(
         url: String,
         jobDir: File,
@@ -796,6 +983,7 @@ class YtDlpVideoExtractor(
         onProgress: (Float, Long, String) -> Unit,
         onTitleResolved: (String) -> Unit = {},
         titleEmitted: AtomicBoolean = AtomicBoolean(false),
+        onRateLimit: (retryAfterMs: Long?) -> Unit = {},
         logBuilder: StringBuilder
     ): ExtractedMedia? {
         fun log(msg: String) {
@@ -805,6 +993,8 @@ class YtDlpVideoExtractor(
         }
 
         return runCatching {
+            paceRedditMetadataLookup()
+
             val cookiesText = cookiesFile?.takeIf { it.exists() && it.length() > 10L }
                 ?.let { runCatching { it.readText() }.getOrNull() }
             val oldRedditCookieHeader = RedditFallbackHelpers.buildRedditCookieHeader(
@@ -828,7 +1018,8 @@ class YtDlpVideoExtractor(
 
             // 2. Canonicalize to old.reddit.com post URL + .json?raw_json=1
             val canonicalPostUrl = RedditFallbackHelpers.canonicalizeToOldRedditPostUrl(resolvedUrl)
-            val jsonUrl = RedditFallbackHelpers.toOldRedditJsonUrl(resolvedUrl)
+            val jsonUrl = RedditFallbackHelpers.resolveExplicitRedditJsonUrl(canonicalPostUrl, resolvedUrl)
+                ?: RedditFallbackHelpers.toOldRedditJsonUrl(resolvedUrl)
             log("Canonical post URL: ${canonicalPostUrl ?: "(unresolved — using raw path)"}")
             log("JSON endpoint: $jsonUrl")
 
@@ -855,6 +1046,11 @@ class YtDlpVideoExtractor(
 
                         if (code in 200..299 && RedditFallbackHelpers.isRedditJsonPayload(body)) {
                             jsonBody = body
+                        } else if (code == 429) {
+                            val retryAfterMs = RedditFallbackHelpers.parseRetryAfterMs(resp.header("Retry-After"))
+                            log("OkHttp hit HTTP 429 (Retry-After=${retryAfterMs?.let { "${it / 1000}s" } ?: "none"}) — skipping immediate WebView hammer")
+                            onRateLimit(retryAfterMs)
+                            return@runCatching null
                         } else {
                             val snippet = body.replace(Regex("""\s+"""), " ").take(350)
                             log("OkHttp JSON unusable (HTTP $code): $snippet")
@@ -871,20 +1067,25 @@ class YtDlpVideoExtractor(
                 }
             }
 
-            // 4. Off-screen WebView JSON bridge fallback when OkHttp is blocked (403/429/WAF/HTML)
+            // 4. Off-screen WebView JSON bridge fallback when OkHttp is blocked (403/WAF/HTML)
             if (jsonBody == null && needWebViewFallback) {
                 val webViewTarget = canonicalPostUrl ?: resolvedUrl
+                val explicitJsonUrl = RedditFallbackHelpers.resolveExplicitRedditJsonUrl(canonicalPostUrl, resolvedUrl)
                 log("Triggering off-screen WebView JSON bridge ($webViewReason) -> $webViewTarget")
                 val wvResult = RedditWebViewJsonFetcher.fetchPostJson(
                     context = context,
                     targetUrl = webViewTarget,
                     cookiesFile = cookiesFile,
+                    explicitJsonUrl = explicitJsonUrl,
                     log = ::log
                 )
                 if (!wvResult.jsonBody.isNullOrBlank() && RedditFallbackHelpers.isRedditJsonPayload(wvResult.jsonBody)) {
                     jsonBody = wvResult.jsonBody
                     log("WebView JSON bridge succeeded (${wvResult.jsonBody.length} chars from ${wvResult.fetchedUrl})")
                 } else {
+                    if (wvResult.statusCode == 429) {
+                        onRateLimit(wvResult.retryAfterMs)
+                    }
                     log("WebView JSON bridge failed: ${wvResult.error ?: "empty response"}")
                 }
             }

@@ -16,9 +16,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Off-screen headless Android WebView bridge for fetching Reddit post JSON using
@@ -34,7 +37,8 @@ object RedditWebViewJsonFetcher {
         val jsonBody: String?,
         val fetchedUrl: String?,
         val statusCode: Int,
-        val error: String?
+        val error: String?,
+        val retryAfterMs: Long? = null
     )
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
@@ -42,11 +46,22 @@ object RedditWebViewJsonFetcher {
         context: Context,
         targetUrl: String,
         cookiesFile: File?,
+        explicitJsonUrl: String? = null,
         log: (String) -> Unit
     ): FetchResult {
         val deferred = CompletableDeferred<FetchResult>()
         val completed = AtomicBoolean(false)
+        val mainFrameHttpStatus = AtomicInteger(0)
+        val mainFrameRetryAfterMs = AtomicLong(0L)
         var webView: WebView? = null
+
+        val resolvedExplicitJsonUrl = RedditFallbackHelpers.resolveExplicitRedditJsonUrl(
+            canonicalPostUrl = explicitJsonUrl?.substringBefore(".json"),
+            fallbackUrl = explicitJsonUrl ?: targetUrl
+        ) ?: RedditFallbackHelpers.resolveExplicitRedditJsonUrl(
+            canonicalPostUrl = null,
+            fallbackUrl = targetUrl
+        )
 
         fun completeOnce(result: FetchResult) {
             if (completed.compareAndSet(false, true)) {
@@ -101,7 +116,8 @@ object RedditWebViewJsonFetcher {
                                 jsonBody = null,
                                 fetchedUrl = path,
                                 statusCode = status,
-                                error = "HTTP $status: $snippet"
+                                error = "HTTP $status: $snippet",
+                                retryAfterMs = mainFrameRetryAfterMs.get().takeIf { it > 0L }
                             )
                         )
                     }
@@ -133,8 +149,27 @@ object RedditWebViewJsonFetcher {
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        if (completed.get()) return
                         val finishedUrl = url.orEmpty()
                         if (finishedUrl.isBlank() || finishedUrl == "about:blank") return
+
+                        // Immediately bail if the main frame already hit HTTP 429 — never try JS fetch on error doc
+                        val mainStatus = mainFrameHttpStatus.get()
+                        if (mainStatus == 429) {
+                            val retryMs = mainFrameRetryAfterMs.get().takeIf { it > 0L }
+                            log("WebView bridge: skipping JS fetch because main frame returned HTTP 429")
+                            completeOnce(
+                                FetchResult(
+                                    jsonBody = null,
+                                    fetchedUrl = finishedUrl,
+                                    statusCode = 429,
+                                    error = "HTTP 429: Too Many Requests",
+                                    retryAfterMs = retryMs
+                                )
+                            )
+                            return
+                        }
+
                         log("WebView bridge: page finished -> $finishedUrl")
 
                         val host = runCatching { URI(finishedUrl).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -160,19 +195,38 @@ object RedditWebViewJsonFetcher {
                             return
                         }
 
-                        // Execute same-origin fetch for `location.pathname + '.json?raw_json=1'`
+                        // Always use an explicit canonical https://old.reddit.com/.../.json?raw_json=1 URL
+                        // (never window.location.origin, which can be "null" on error/opaque documents).
+                        val explicitTargetUrl = RedditFallbackHelpers.resolveExplicitRedditJsonUrl(
+                            canonicalPostUrl = RedditFallbackHelpers.canonicalizeToOldRedditPostUrl(finishedUrl),
+                            fallbackUrl = resolvedExplicitJsonUrl ?: finishedUrl
+                        )
+                        if (explicitTargetUrl.isNullOrBlank()) {
+                            log("WebView bridge: could not build explicit Reddit JSON URL from $finishedUrl")
+                            completeOnce(
+                                FetchResult(
+                                    jsonBody = null,
+                                    fetchedUrl = finishedUrl,
+                                    statusCode = if (mainStatus > 0) mainStatus else -2,
+                                    error = "Invalid Reddit JSON URL"
+                                )
+                            )
+                            return
+                        }
+
+                        val quotedTarget = JSONObject.quote(explicitTargetUrl)
                         val js = """
                             (function() {
                               try {
-                                var p = location.pathname || '/';
-                                var target = p + '.json?raw_json=1';
-                                if (!p.endsWith('/')) {
-                                  target = p + '/.json?raw_json=1';
+                                var target = $quotedTarget;
+                                if (!target || target.indexOf('https://') !== 0 || target.indexOf('null/.json') !== -1) {
+                                  $BRIDGE_NAME.onError(String(target), -2, 'Invalid explicit JSON URL');
+                                  return;
                                 }
                                 window.__rvFetched = window.__rvFetched || {};
                                 if (window.__rvFetched[target]) return;
                                 window.__rvFetched[target] = true;
-                                $BRIDGE_NAME.onLog('fetching ' + location.origin + target);
+                                $BRIDGE_NAME.onLog('fetching ' + target);
                                 fetch(target, {
                                   credentials: 'include',
                                   headers: { 'Accept': 'application/json' }
@@ -180,16 +234,16 @@ object RedditWebViewJsonFetcher {
                                   return resp.text().then(function(text) {
                                     var trimmed = (text || '').trim();
                                     if (resp.ok && (trimmed.startsWith('[') || trimmed.startsWith('{'))) {
-                                      $BRIDGE_NAME.onJson(location.origin + target, resp.status, text);
+                                      $BRIDGE_NAME.onJson(target, resp.status, text);
                                     } else {
-                                      $BRIDGE_NAME.onError(location.origin + target, resp.status, trimmed.slice(0, 400));
+                                      $BRIDGE_NAME.onError(target, resp.status, trimmed.slice(0, 400));
                                     }
                                   });
                                 }).catch(function(err) {
-                                  $BRIDGE_NAME.onError(location.origin + target, -1, String(err));
+                                  $BRIDGE_NAME.onError(target, -1, String(err));
                                 });
                               } catch (e) {
-                                $BRIDGE_NAME.onError(String(location.href), -2, String(e));
+                                $BRIDGE_NAME.onError(String($quotedTarget), -2, String(e));
                               }
                             })();
                         """.trimIndent()
@@ -203,7 +257,27 @@ object RedditWebViewJsonFetcher {
                     ) {
                         if (request?.isForMainFrame == true) {
                             val code = errorResponse?.statusCode ?: -1
+                            mainFrameHttpStatus.set(code)
                             log("WebView bridge: main-frame HTTP $code on ${request.url}")
+                            if (code == 429) {
+                                val retryHeader = errorResponse?.responseHeaders
+                                    ?.entries
+                                    ?.firstOrNull { it.key.equals("retry-after", ignoreCase = true) }
+                                    ?.value
+                                val retryMs = RedditFallbackHelpers.parseRetryAfterMs(retryHeader)
+                                if (retryMs != null) {
+                                    mainFrameRetryAfterMs.set(retryMs)
+                                }
+                                completeOnce(
+                                    FetchResult(
+                                        jsonBody = null,
+                                        fetchedUrl = request.url?.toString() ?: targetUrl,
+                                        statusCode = 429,
+                                        error = "HTTP 429: Too Many Requests",
+                                        retryAfterMs = retryMs
+                                    )
+                                )
+                            }
                         }
                     }
 

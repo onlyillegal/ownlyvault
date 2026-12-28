@@ -180,4 +180,57 @@ class RedditFallbackTest {
             )
         )
     }
+
+    @Test
+    fun handlesRateLimitExplicitJsonUrlAndDirectCdnClassification() {
+        // Retry-After parsing and 30s cap
+        assertEquals(5_000L, RedditFallbackHelpers.parseRetryAfterMs("5"))
+        assertEquals(30_000L, RedditFallbackHelpers.parseRetryAfterMs("120"))
+        assertNull(RedditFallbackHelpers.parseRetryAfterMs("0"))
+        assertNull(RedditFallbackHelpers.parseRetryAfterMs("not-a-number"))
+        assertNull(RedditFallbackHelpers.parseRetryAfterMs(null))
+
+        // HTTP 429 detection
+        assertTrue(RedditFallbackHelpers.isHttp429Error("ERROR: HTTP Error 429: Too Many Requests"))
+        assertTrue(RedditFallbackHelpers.isHttp429Error("HTTP 429"))
+        assertTrue(RedditFallbackHelpers.isHttp429Error("Reddit rate-limited request"))
+        assertFalse(RedditFallbackHelpers.isHttp429Error("HTTP 403 Forbidden"))
+        assertFalse(RedditFallbackHelpers.isHttp429Error("video id 142900 unavailable"))
+
+        // Explicit Reddit JSON URL resolver never emits null/.json
+        assertEquals(
+            "https://old.reddit.com/r/videos/comments/abc123/.json?raw_json=1",
+            RedditFallbackHelpers.resolveExplicitRedditJsonUrl(
+                "https://old.reddit.com/r/videos/comments/abc123/",
+                "https://www.reddit.com/r/videos/comments/abc123/slug/"
+            )
+        )
+        assertEquals(
+            "https://old.reddit.com/r/pics/comments/xyz999/.json?raw_json=1",
+            RedditFallbackHelpers.resolveExplicitRedditJsonUrl(
+                null,
+                "https://www.reddit.com/r/pics/comments/xyz999/title/"
+            )
+        )
+        assertNull(RedditFallbackHelpers.resolveExplicitRedditJsonUrl(null, "null"))
+        assertNull(RedditFallbackHelpers.resolveExplicitRedditJsonUrl(null, ""))
+        assertNull(RedditFallbackHelpers.resolveExplicitRedditJsonUrl(null, "null/.json?raw_json=1"))
+        assertNull(RedditFallbackHelpers.resolveExplicitRedditJsonUrl(null, "https://example.com/foo"))
+
+        // Direct CDN URL classification
+        assertTrue(RedditFallbackHelpers.isDirectRedditCdnUrl("https://i.redd.it/abc123.jpg"))
+        assertTrue(RedditFallbackHelpers.isDirectRedditCdnUrl("https://v.redd.it/abc123/DASH_720.mp4?source=fallback"))
+        assertTrue(RedditFallbackHelpers.isDirectRedditCdnUrl("https://v.redd.it/abc123"))
+        assertTrue(RedditFallbackHelpers.isDirectRedditCdnUrl("https://www.redgifs.com/watch/coolclip"))
+        assertTrue(RedditFallbackHelpers.isDirectRedditCdnUrl("https://i.imgur.com/abc123.gifv"))
+        assertTrue(RedditFallbackHelpers.isDirectRedditCdnUrl("https://preview.redd.it/anim.gif?format=mp4&s=abc"))
+        assertFalse(RedditFallbackHelpers.isDirectRedditCdnUrl("https://www.reddit.com/r/videos/comments/abc123/title/"))
+        assertFalse(RedditFallbackHelpers.isDirectRedditCdnUrl("https://old.reddit.com/r/pics/comments/xyz999/"))
+
+        // v.redd.it stream vs bare link
+        assertTrue(RedditFallbackHelpers.isVRedditFallbackVideoUrl("https://v.redd.it/abc123/DASH_720.mp4?source=fallback"))
+        assertFalse(RedditFallbackHelpers.isVRedditFallbackVideoUrl("https://v.redd.it/abc123"))
+        assertTrue(RedditFallbackHelpers.isBareVRedditUrl("https://v.redd.it/abc123"))
+        assertFalse(RedditFallbackHelpers.isBareVRedditUrl("https://v.redd.it/abc123/DASH_720.mp4"))
+    }
 }

@@ -988,7 +988,7 @@ private fun DownloadQueueRow(
     }
     val isPostProcessing = task.status == DownloadStatus.DOWNLOADING && (stageLabel != null || pct >= 100)
     val statusText = when (task.status) {
-        DownloadStatus.QUEUED -> "Queued"
+        DownloadStatus.QUEUED -> task.errorMessage?.takeIf { it.isNotBlank() } ?: "Queued"
         DownloadStatus.EXTRACTING -> "Preparing..."
         DownloadStatus.DOWNLOADING -> when {
             stageLabel != null -> stageLabel

@@ -23,6 +23,8 @@ import com.onlyillegal.reelvault.data.db.MediaType
 import com.onlyillegal.reelvault.data.db.ReelEntity
 import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.data.extractor.ExtractorException
+import com.onlyillegal.reelvault.data.extractor.RedditFallbackHelpers
+import com.onlyillegal.reelvault.data.extractor.UrlUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -50,6 +52,9 @@ class DownloadWorker(
         val referer = inputData.getString(KEY_REFERER)?.takeIf { it.isNotBlank() }
         val userAgent = inputData.getString(KEY_USER_AGENT)?.takeIf { it.isNotBlank() }
         val cookieHeaderOverride = inputData.getString(KEY_COOKIE_HEADER)?.takeIf { it.isNotBlank() }
+        val directMediaUrl = inputData.getString(KEY_DIRECT_MEDIA_URL)?.takeIf { it.isNotBlank() }
+        val mediaTitle = inputData.getString(KEY_MEDIA_TITLE)?.trim()?.take(120)?.takeIf { it.isNotBlank() }
+        val directMediaIsGif = inputData.getBoolean(KEY_IS_GIF, false)
 
         val app = applicationContext as ReelVaultApp
         val taskDao = app.database.downloadTaskDao()
@@ -67,7 +72,7 @@ class DownloadWorker(
             isAudioJob -> "Downloading track..."
             else -> "Downloading item..."
         }
-        val resolvedTitleRef = AtomicReference("")
+        val resolvedTitleRef = AtomicReference(if (!isPrivate && mediaTitle != null) mediaTitle else "")
         val isTerminal = AtomicBoolean(false)
         val lastActivityAt = AtomicLong(System.currentTimeMillis())
         val inPostProcess = AtomicBoolean(false)
@@ -83,7 +88,7 @@ class DownloadWorker(
                 setForeground(
                     createForegroundInfo(
                         notifId = progressNotifId,
-                        title = defaultActiveTitle,
+                        title = currentNotifTitle(),
                         contentText = "Preparing...",
                         progress = 0,
                         indeterminate = true,
@@ -100,7 +105,7 @@ class DownloadWorker(
                 title = when {
                     exportToGalleryOnly -> "Saving to Gallery..."
                     isPrivate -> "Private item"
-                    else -> ""
+                    else -> resolvedTitleRef.get()
                 },
                 errorMessage = null,
                 errorLog = null
@@ -225,7 +230,9 @@ class DownloadWorker(
                                             }
                                         }
                                     }
-                                }
+                                },
+                                directMediaUrl = directMediaUrl,
+                                directMediaIsGif = directMediaIsGif
                             )
                             outcomeRef.set(res)
                         }
@@ -257,7 +264,18 @@ class DownloadWorker(
             }
 
             return result.fold(
-                onSuccess = { extracted ->
+                onSuccess = { rawExtracted ->
+                    val extracted = if (!mediaTitle.isNullOrBlank() && (
+                            directMediaUrl != null ||
+                                rawExtracted.title.isBlank() ||
+                                rawExtracted.title.equals("${rawExtracted.platform} clip", true) ||
+                                rawExtracted.title.equals("${rawExtracted.platform} photo", true)
+                            )
+                    ) {
+                        rawExtracted.copy(title = mediaTitle)
+                    } else {
+                        rawExtracted
+                    }
                     if (!isPrivate && extracted.title.isNotBlank()) {
                         resolvedTitleRef.set(extracted.title.take(120))
                     }
@@ -526,14 +544,44 @@ class DownloadWorker(
                     Result.success()
                 },
                 onFailure = { error ->
-                    isTerminal.set(true)
                     runCatching { File(storage.tempDir, taskId).deleteRecursively() }
+                    val isRateLimited = (error as? ExtractorException)?.isRateLimited == true ||
+                        (UrlUtils.isRedditUrl(url) && RedditFallbackHelpers.isHttp429Error(error.message))
+                    if (isRateLimited && runAttemptCount < MAX_RATE_LIMIT_RETRIES && !isStopped) {
+                        val defaultBackoffMs = if (runAttemptCount == 0) {
+                            RATE_LIMIT_BACKOFF_1_MS
+                        } else {
+                            RATE_LIMIT_BACKOFF_2_MS
+                        }
+                        val backoffMs = (
+                            (error as? ExtractorException)?.retryAfterMs ?: defaultBackoffMs
+                            ).coerceIn(1_000L, RedditFallbackHelpers.MAX_RETRY_AFTER_MS)
+                        val waitSec = ((backoffMs + 999L) / 1_000L).coerceAtLeast(1L)
+                        taskDao.updateProgressIfActive(
+                            id = taskId,
+                            status = DownloadStatus.QUEUED,
+                            progress = 0f,
+                            etaSeconds = waitSec,
+                            title = if (isPrivate) "Private item" else resolvedTitleRef.get(),
+                            errorMessage = "Rate-limited (429) · retrying in ${waitSec}s…",
+                            errorLog = null
+                        )
+                        cancelNotificationSafe(progressNotifId)
+                        delay(backoffMs)
+                        return@fold if (isStopped) Result.failure() else Result.retry()
+                    }
+
+                    isTerminal.set(true)
                     val fullLog = if (error is ExtractorException) {
                         error.fullLog
                     } else {
                         error.stackTraceToString().take(4000)
                     }
-                    val shortErr = error.message?.take(160) ?: "Download failed"
+                    val shortErr = if (isRateLimited) {
+                        "Reddit rate-limited (HTTP 429) — tap to retry"
+                    } else {
+                        error.message?.take(160) ?: "Download failed"
+                    }
                     taskDao.markFailed(
                         id = taskId,
                         title = if (isPrivate) "Private item" else resolvedTitleRef.get(),
@@ -757,10 +805,16 @@ class DownloadWorker(
         const val KEY_REFERER = "referer"
         const val KEY_USER_AGENT = "user_agent"
         const val KEY_COOKIE_HEADER = "cookie_header"
+        const val KEY_DIRECT_MEDIA_URL = "direct_media_url"
+        const val KEY_MEDIA_TITLE = "media_title"
+        const val KEY_IS_GIF = "is_gif"
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val CHANNEL_ID = "reel_vault_downloads"
         private const val WATCHDOG_INTERVAL_MS = 5_000L
         private const val IDLE_TIMEOUT_MS = 180_000L
         private const val POST_PROCESS_TIMEOUT_MS = 120_000L
+        private const val MAX_RATE_LIMIT_RETRIES = 2
+        private const val RATE_LIMIT_BACKOFF_1_MS = 5_000L
+        private const val RATE_LIMIT_BACKOFF_2_MS = 12_000L
     }
 }

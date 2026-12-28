@@ -192,9 +192,13 @@ class BulkImportWorker(
                                 skippedCount++
                                 continue
                             }
+                            val hint = fetched.mediaHints[candidateUrl]
                             val enqueued = scheduler.enqueueResolvedItem(
                                 rawUrl = candidateUrl,
-                                category = preset.targetCategory
+                                category = preset.targetCategory,
+                                directMediaUrl = hint?.directMediaUrl,
+                                mediaTitle = hint?.title,
+                                isGif = hint?.isGif ?: false
                             )
                             if (enqueued) {
                                 if (key.isNotEmpty()) seenKeys.add(key)
@@ -269,7 +273,8 @@ class BulkImportWorker(
 
     private data class SourceFetchResult(
         val urls: List<String>,
-        val skippedDuplicates: Int = 0
+        val skippedDuplicates: Int = 0,
+        val mediaHints: Map<String, RedditWebViewFetcher.DirectMediaHint> = emptyMap()
     )
 
     private suspend fun fetchRedditSourceUrls(
@@ -283,6 +288,7 @@ class BulkImportWorker(
             BulkImportHelpers.MAX_ITEM_COUNT
         )
         val collected = LinkedHashSet<String>()
+        val mediaHints = LinkedHashMap<String, RedditWebViewFetcher.DirectMediaHint>()
         val seenKeysLocal = HashSet<String>(existingDedupKeys)
         val countedDuplicateKeys = HashSet<String>()
         var skippedDuplicates = 0
@@ -332,18 +338,19 @@ class BulkImportWorker(
                     seenKeysLocal.add(dedupKey)
                 }
                 collected.add(permalink)
+                parsedPage.mediaHints[permalink]?.let { mediaHints[permalink] = it }
             }
 
             pagesFetched++
             afterToken = parsedPage.afterToken
             if (afterToken.isNullOrBlank()) break
-            if (collected.size < targetCount) {
-                delay(350L)
+            if (collected.size < targetCount && pagesFetched < MAX_REDDIT_PAGES) {
+                delay(REDDIT_PAGE_DELAY_MS)
             }
         }
 
         if (pagesFetched > 0) {
-            return@runCatching SourceFetchResult(collected.toList(), skippedDuplicates)
+            return@runCatching SourceFetchResult(collected.toList(), skippedDuplicates, mediaHints)
         }
 
         // Steps (c) & (d): old.reddit.com/.rss -> www.reddit.com/.rss fallback
@@ -362,12 +369,15 @@ class BulkImportWorker(
         val okHttpReason = lastJsonError?.takeIf { it.isNotBlank() }
             ?: sanitizeErrorReason(rssOutcome.exceptionOrNull())
 
-        // Step (e): Headless old.reddit.com WebView fallback on HTTP 403 / 429 / HTML block (paginates up to 5 pages)
+        // Step (e): Headless old.reddit.com WebView fallback on HTTP 403 / 429 / HTML block (paginates up to 8 pages)
         val oldRedditHtmlUrl = BulkImportHelpers.buildOldRedditHtmlListingUrl(source.handleOrUrl, sort)
         if (oldRedditHtmlUrl != null &&
             (BulkImportHelpers.shouldTriggerRedditWebViewFallback(okHttpReason) ||
                 BulkImportHelpers.shouldTriggerRedditWebViewFallback(rssOutcome.exceptionOrNull()?.message))
         ) {
+            if (RedditFallbackHelpers.isHttp429Error(okHttpReason)) {
+                delay(LISTING_429_PAUSE_MS)
+            }
             val wvResult = RedditWebViewFetcher.fetchSubredditPermalinks(
                 context = applicationContext,
                 listingUrl = oldRedditHtmlUrl,
@@ -377,7 +387,11 @@ class BulkImportWorker(
                 existingDedupKeys = existingDedupKeys
             )
             if (wvResult.permalinks.isNotEmpty() || wvResult.skippedDuplicates > 0) {
-                return@runCatching SourceFetchResult(wvResult.permalinks, wvResult.skippedDuplicates)
+                return@runCatching SourceFetchResult(
+                    urls = wvResult.permalinks,
+                    skippedDuplicates = wvResult.skippedDuplicates,
+                    mediaHints = wvResult.mediaHints
+                )
             }
             val wvErr = wvResult.error ?: "0 posts"
             throw IllegalStateException(
@@ -568,7 +582,8 @@ class BulkImportWorker(
 
     private data class RedditPage(
         val permalinks: List<String>,
-        val afterToken: String?
+        val afterToken: String?,
+        val mediaHints: Map<String, RedditWebViewFetcher.DirectMediaHint> = emptyMap()
     )
 
     private fun parseRedditListingPage(jsonBody: String, videosOnly: Boolean): RedditPage? {
@@ -579,6 +594,7 @@ class BulkImportWorker(
         val children = dataObj.optJSONArray("children") ?: return RedditPage(emptyList(), afterToken)
 
         val out = LinkedHashSet<String>()
+        val hints = LinkedHashMap<String, RedditWebViewFetcher.DirectMediaHint>()
         for (i in 0 until children.length()) {
             val post = children.optJSONObject(i)?.optJSONObject("data") ?: continue
             if (post.optBoolean("stickied", false) || post.optBoolean("pinned", false)) continue
@@ -598,9 +614,91 @@ class BulkImportWorker(
             val permalink = BulkImportHelpers.normalizeRedditPermalink(post.optString("permalink"))
             if (permalink != null) {
                 out.add(permalink)
+                val title = post.optString("title").trim().take(120).takeIf { it.isNotEmpty() }
+                val direct = extractDirectMediaHint(post, title)
+                    ?: crosspost?.let { extractDirectMediaHint(it, title) }
+                    ?: title?.let { RedditWebViewFetcher.DirectMediaHint(title = it) }
+                if (direct != null) {
+                    hints[permalink] = direct
+                }
             }
         }
-        return RedditPage(out.toList(), afterToken)
+        return RedditPage(out.toList(), afterToken, hints)
+    }
+
+    private fun extractDirectMediaHint(
+        post: JSONObject,
+        title: String?
+    ): RedditWebViewFetcher.DirectMediaHint? {
+        // 1. Hosted reddit_video (secure_media / media)
+        val secureVid = post.optJSONObject("secure_media")?.optJSONObject("reddit_video")
+        val plainVid = post.optJSONObject("media")?.optJSONObject("reddit_video")
+        val redditVideo = listOfNotNull(secureVid, plainVid).firstOrNull {
+            it.optString("fallback_url").let { u -> u.isNotBlank() && !u.equals("null", true) }
+        }
+        if (redditVideo != null) {
+            val url = RedditFallbackHelpers.unescapeHtmlAndJson(redditVideo.optString("fallback_url")).trim()
+            if (RedditFallbackHelpers.isDirectRedditCdnUrl(url)) {
+                return RedditWebViewFetcher.DirectMediaHint(
+                    directMediaUrl = url,
+                    title = title,
+                    isGif = redditVideo.optBoolean("is_gif", false)
+                )
+            }
+        }
+
+        // 2. preview.reddit_video_preview fallback_url
+        val previewVideo = post.optJSONObject("preview")?.optJSONObject("reddit_video_preview")
+        if (previewVideo != null) {
+            val url = RedditFallbackHelpers.unescapeHtmlAndJson(previewVideo.optString("fallback_url")).trim()
+            if (url.isNotBlank() && !url.equals("null", true) && RedditFallbackHelpers.isDirectRedditCdnUrl(url)) {
+                return RedditWebViewFetcher.DirectMediaHint(
+                    directMediaUrl = url,
+                    title = title,
+                    isGif = previewVideo.optBoolean("is_gif", false)
+                )
+            }
+        }
+
+        // 3. Single gallery AnimatedImage entry (media_metadata[id].s.mp4 / .gif)
+        val mediaMetadata = post.optJSONObject("media_metadata")
+        if (mediaMetadata != null) {
+            val galleryItems = post.optJSONObject("gallery_data")?.optJSONArray("items")
+            val totalEntries = galleryItems?.length() ?: mediaMetadata.length()
+            if (totalEntries == 1) {
+                val onlyId = galleryItems?.optJSONObject(0)?.optString("media_id").orEmpty()
+                    .ifBlank { mediaMetadata.keys().takeIf { it.hasNext() }?.next().orEmpty() }
+                val meta = mediaMetadata.optJSONObject(onlyId)
+                val src = meta?.optJSONObject("s")
+                val mp4 = src?.optString("mp4")?.let(RedditFallbackHelpers::unescapeHtmlAndJson)?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                val gif = src?.optString("gif")?.let(RedditFallbackHelpers::unescapeHtmlAndJson)?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                val animUrl = mp4 ?: gif
+                if (animUrl != null && RedditFallbackHelpers.isDirectRedditCdnUrl(animUrl)) {
+                    return RedditWebViewFetcher.DirectMediaHint(
+                        directMediaUrl = animUrl,
+                        title = title,
+                        isGif = mp4 == null
+                    )
+                }
+            }
+        }
+
+        // 4. Direct destination URL (i.redd.it, v.redd.it, redgifs.com, i.imgur.com .mp4/.gifv/.gif, etc.)
+        val rawUrl = post.optString("url_overridden_by_dest").ifBlank { post.optString("url") }
+            .let(RedditFallbackHelpers::unescapeHtmlAndJson)
+            .trim()
+        if (RedditFallbackHelpers.isDirectRedditCdnUrl(rawUrl)) {
+            val cleanLower = rawUrl.lowercase().substringBefore('?')
+            return RedditWebViewFetcher.DirectMediaHint(
+                directMediaUrl = rawUrl,
+                title = title,
+                isGif = cleanLower.endsWith(".gif") || cleanLower.endsWith(".gifv")
+            )
+        }
+
+        return null
     }
 
     private fun matchesVideoOrGif(post: JSONObject): Boolean {
@@ -846,7 +944,9 @@ class BulkImportWorker(
 
         private const val BULK_NOTIF_BASE_ID = 42000
         private const val POLITE_SOURCE_DELAY_MS = 900L
-        private const val MAX_REDDIT_PAGES = 5
+        private const val REDDIT_PAGE_DELAY_MS = 1_200L
+        private const val LISTING_429_PAUSE_MS = 5_000L
+        private const val MAX_REDDIT_PAGES = 8
 
         fun enqueuePreset(context: Context, presetId: Long): java.util.UUID {
             val request = OneTimeWorkRequestBuilder<BulkImportWorker>()

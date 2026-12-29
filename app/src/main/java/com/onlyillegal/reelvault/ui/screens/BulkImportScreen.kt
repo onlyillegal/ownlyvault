@@ -165,7 +165,8 @@ fun BulkImportScreen(
     ) -> Unit,
     onUpdateSource: (BulkSourceEntity) -> Unit,
     onDeleteSource: (id: Long) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    onCancelImport: () -> Unit = {}
 ) {
     val config = LocalGlassConfig.current
     val context = LocalContext.current
@@ -208,11 +209,23 @@ fun BulkImportScreen(
     var lastTriggeredPresetId by remember { mutableStateOf<Long?>(null) }
     var lastTriggeredSourceId by remember { mutableStateOf<Long?>(null) }
 
+    fun cancelActiveImport() {
+        workManager.cancelAllWorkByTag(BulkImportWorker.TAG_BULK_IMPORT)
+        lastTriggeredPresetId = null
+        lastTriggeredSourceId = null
+        onCancelImport()
+    }
+
     LaunchedEffect(workInfos, activeSessionWorkIds) {
         workInfos.forEach { info ->
             val idStr = info.id.toString()
             if (idStr in activeSessionWorkIds && idStr !in reportedWorkIds && info.state.isFinished) {
                 reportedWorkIds = reportedWorkIds + idStr
+                if (info.state == WorkInfo.State.CANCELLED) {
+                    val msg = "Bulk import cancelled"
+                    summaryBanner = msg to false
+                    return@forEach
+                }
                 val summary = info.outputData.getString(BulkImportWorker.KEY_RESULT_SUMMARY)
                 val added = info.outputData.getInt(BulkImportWorker.KEY_ADDED_COUNT, 0)
                 val requested = info.outputData.getInt(BulkImportWorker.KEY_REQUESTED_COUNT, 0)
@@ -305,6 +318,7 @@ fun BulkImportScreen(
                     lastTriggeredPresetId = lastTriggeredPresetId,
                     summaryBanner = summaryBanner,
                     onDismissBanner = { summaryBanner = null },
+                    onCancelImport = ::cancelActiveImport,
                     onBack = onBackToAdd,
                     onNewPreset = { showNewPresetDialog = true },
                     onOpenPreset = {
@@ -331,6 +345,7 @@ fun BulkImportScreen(
                     loadingSourceId = if (runningInfos.isNotEmpty()) lastTriggeredSourceId else null,
                     summaryBanner = summaryBanner,
                     onDismissBanner = { summaryBanner = null },
+                    onCancelImport = ::cancelActiveImport,
                     onBack = { selectedPresetId = null },
                     onSwitchTargetVault = { newCategory ->
                         onUpdatePresetCategory(preset.id, newCategory)
@@ -462,6 +477,7 @@ private fun PresetsListView(
     lastTriggeredPresetId: Long?,
     summaryBanner: Pair<String, Boolean>?,
     onDismissBanner: () -> Unit,
+    onCancelImport: () -> Unit,
     onBack: () -> Unit,
     onNewPreset: () -> Unit,
     onOpenPreset: (BulkPresetEntity) -> Unit,
@@ -552,31 +568,10 @@ private fun PresetsListView(
         // Active Running Banner
         item(key = "running_banner") {
             AnimatedVisibility(visible = isRunning, enter = fadeIn(), exit = fadeOut()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(VaultShapes.BentoTile)
-                        .background(VaultColors.CharcoalCard)
-                        .border(1.dp, VaultColors.PopIceBlue.copy(alpha = 0.45f), VaultShapes.BentoTile)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.4.dp,
-                        color = VaultColors.PopIceBlue,
-                        trackColor = Color.White.copy(alpha = 0.12f)
-                    )
-                    Text(
-                        text = runningProgressText?.ifBlank { null } ?: "Loading preset items...",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = VaultColors.LightInk,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                BulkImportRunningBanner(
+                    text = runningProgressText?.ifBlank { null } ?: "Loading preset items...",
+                    onCancel = onCancelImport
+                )
             }
         }
 
@@ -846,6 +841,7 @@ private fun PresetDetailView(
     loadingSourceId: Long?,
     summaryBanner: Pair<String, Boolean>?,
     onDismissBanner: () -> Unit,
+    onCancelImport: () -> Unit,
     onBack: () -> Unit,
     onSwitchTargetVault: (VaultCategory) -> Unit,
     onAddSource: () -> Unit,
@@ -1029,29 +1025,10 @@ private fun PresetDetailView(
             // Running Banner
             if (isRunning) {
                 item(key = "detail_running") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(VaultShapes.BentoTile)
-                            .background(VaultColors.CharcoalCard)
-                            .border(1.dp, VaultColors.PopIceBlue.copy(alpha = 0.45f), VaultShapes.BentoTile)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.2.dp,
-                            color = VaultColors.PopIceBlue
-                        )
-                        Text(
-                            text = runningProgressText?.ifBlank { null } ?: "Loading items...",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = VaultColors.LightInk,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    BulkImportRunningBanner(
+                        text = runningProgressText?.ifBlank { null } ?: "Loading items...",
+                        onCancel = onCancelImport
+                    )
                 }
             }
 
@@ -1427,6 +1404,47 @@ private fun SourceTileCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BulkImportRunningBanner(
+    text: String,
+    onCancel: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(VaultShapes.BentoTile)
+            .background(VaultColors.CharcoalCard)
+            .border(1.dp, VaultColors.PopIceBlue.copy(alpha = 0.45f), VaultShapes.BentoTile)
+            .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(20.dp),
+            strokeWidth = 2.4.dp,
+            color = VaultColors.PopIceBlue,
+            trackColor = Color.White.copy(alpha = 0.12f)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = VaultColors.LightInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        WhiteActionCircleButton(
+            icon = Icons.Rounded.Close,
+            contentDescription = "Cancel import",
+            size = 30.dp,
+            iconSize = 16.dp,
+            containerColor = VaultColors.PopWhite,
+            iconTint = VaultColors.DarkInk,
+            onClick = onCancel
+        )
     }
 }
 

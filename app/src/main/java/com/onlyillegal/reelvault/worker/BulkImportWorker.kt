@@ -28,6 +28,7 @@ import com.onlyillegal.reelvault.data.db.VaultCategory
 import com.onlyillegal.reelvault.data.extractor.BulkImportHelpers
 import com.onlyillegal.reelvault.data.extractor.RedditFallbackHelpers
 import com.onlyillegal.reelvault.data.extractor.RedditWebViewFetcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -40,8 +41,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Strictly manual, on-demand worker that fetches posts from saved Reddit/YouTube sources
  * inside a Bulk Import Preset, deduplicates against existing vault items, and enqueues
- * new URLs into DownloadScheduler using NetworkType.CONNECTED only (no Wi-Fi-only rule,
- * no periodic/scheduled syncing).
+ * new URLs immediately per source into DownloadScheduler using NetworkType.CONNECTED only
+ * (no Wi-Fi-only rule, no periodic/scheduled syncing).
  */
 class BulkImportWorker(
     appContext: Context,
@@ -50,8 +51,8 @@ class BulkImportWorker(
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -131,11 +132,42 @@ class BulkImportWorker(
             var addedCount = 0
             var skippedCount = 0
             var failedSources = 0
-            var succeededSources = 0
             var totalRequestedCount = 0
             val sourceCounts = mutableListOf<Pair<String, Int>>()
             val failureDetails = mutableListOf<String>()
-            val now = System.currentTimeMillis()
+
+            suspend fun reportProgress(
+                sourceLabel: String,
+                stepIndex: Int,
+                progressPercent: Int
+            ) {
+                val text = formatProgressText(
+                    sourceLabel = sourceLabel,
+                    currentIndex = stepIndex,
+                    totalSources = sources.size,
+                    queuedCount = addedCount
+                )
+                postNotificationSafe(
+                    notifId = progressNotifId,
+                    notification = buildProgressNotification(
+                        notifId = progressNotifId,
+                        title = activeTitle,
+                        contentText = if (addedCount > 0) "($stepIndex/${sources.size}) $sourceLabel · $addedCount queued"
+                        else "($stepIndex/${sources.size}) $sourceLabel",
+                        progress = progressPercent.coerceIn(0, 99),
+                        indeterminate = false,
+                        category = preset.targetCategory
+                    )
+                )
+                setProgress(
+                    workDataOf(
+                        KEY_PRESET_ID to presetId,
+                        KEY_SOURCE_ID to sourceId,
+                        KEY_QUEUED_COUNT to addedCount,
+                        KEY_PROGRESS_TEXT to text
+                    )
+                )
+            }
 
             for ((index, source) in sources.withIndex()) {
                 if (isStopped) break
@@ -147,23 +179,10 @@ class BulkImportWorker(
                 )
                 totalRequestedCount += clampedTarget
 
-                postNotificationSafe(
-                    notifId = progressNotifId,
-                    notification = buildProgressNotification(
-                        notifId = progressNotifId,
-                        title = activeTitle,
-                        contentText = "(${index + 1}/${sources.size}) $sourceLabel",
-                        progress = ((index * 100) / sources.size).coerceIn(0, 99),
-                        indeterminate = false,
-                        category = preset.targetCategory
-                    )
-                )
-                setProgress(
-                    workDataOf(
-                        KEY_PRESET_ID to presetId,
-                        KEY_SOURCE_ID to sourceId,
-                        KEY_PROGRESS_TEXT to "Loading $sourceLabel (${index + 1}/${sources.size})..."
-                    )
+                reportProgress(
+                    sourceLabel = sourceLabel,
+                    stepIndex = index + 1,
+                    progressPercent = (index * 100) / sources.size
                 )
 
                 val fetchedOutcome: kotlin.Result<SourceFetchResult> = when (source.platform) {
@@ -180,13 +199,16 @@ class BulkImportWorker(
                     ).map { SourceFetchResult(it, skippedDuplicates = 0) }
                 }
 
+                if (isStopped) break
+
+                // Flush & enqueue this source's newly found items immediately so downloads start within seconds
                 fetchedOutcome.fold(
                     onSuccess = { fetched ->
-                        succeededSources++
                         skippedCount += fetched.skippedDuplicates
                         var sourceAdded = 0
                         val capped = fetched.urls.take(clampedTarget)
                         for (candidateUrl in capped) {
+                            if (isStopped) break
                             val key = BulkImportHelpers.dedupKeyForUrl(candidateUrl)
                             if (key.isNotEmpty() && key in seenKeys) {
                                 skippedCount++
@@ -207,9 +229,17 @@ class BulkImportWorker(
                             }
                         }
                         sourceCounts.add(sourceLabel to sourceAdded)
-                        presetDao.updateSourceLastLoaded(source.id, now)
+                        val loadedAt = System.currentTimeMillis()
+                        presetDao.updateSourceLastLoaded(source.id, loadedAt)
+                        presetDao.updatePresetLastLoaded(presetId, loadedAt)
+                        reportProgress(
+                            sourceLabel = sourceLabel,
+                            stepIndex = index + 1,
+                            progressPercent = ((index + 1) * 100) / sources.size
+                        )
                     },
                     onFailure = { err ->
+                        if (err is CancellationException) throw err
                         failedSources++
                         sourceCounts.add(sourceLabel to 0)
                         failureDetails.add("$sourceLabel: ${sanitizeErrorReason(err)}")
@@ -222,8 +252,25 @@ class BulkImportWorker(
                 }
             }
 
-            if (succeededSources > 0) {
-                presetDao.updatePresetLastLoaded(presetId, now)
+            if (isStopped) {
+                val cancelledSummary = if (addedCount > 0) {
+                    "Cancelled · $addedCount item${if (addedCount == 1) "" else "s"} already queued"
+                } else {
+                    "Bulk import cancelled"
+                }
+                return@withContext Result.success(
+                    workDataOf(
+                        KEY_PRESET_ID to presetId,
+                        KEY_SOURCE_ID to sourceId,
+                        KEY_RESULT_SUMMARY to cancelledSummary,
+                        KEY_ADDED_COUNT to addedCount,
+                        KEY_QUEUED_COUNT to addedCount,
+                        KEY_SKIPPED_COUNT to skippedCount,
+                        KEY_FAILED_SOURCES to failedSources,
+                        KEY_REQUESTED_COUNT to totalRequestedCount,
+                        KEY_SOURCE_BREAKDOWN to BulkImportHelpers.formatSourceBreakdown(sourceCounts).take(600)
+                    )
+                )
             }
 
             val breakdownText = BulkImportHelpers.formatSourceBreakdown(sourceCounts).take(600)
@@ -255,6 +302,7 @@ class BulkImportWorker(
                     KEY_RESULT_SUMMARY to summary,
                     KEY_FAILURE_DETAILS to failureDetails.joinToString("; ").take(500),
                     KEY_ADDED_COUNT to addedCount,
+                    KEY_QUEUED_COUNT to addedCount,
                     KEY_SKIPPED_COUNT to skippedCount,
                     KEY_FAILED_SOURCES to failedSources,
                     KEY_REQUESTED_COUNT to totalRequestedCount,
@@ -975,6 +1023,7 @@ class BulkImportWorker(
         const val KEY_RESULT_SUMMARY = "result_summary"
         const val KEY_FAILURE_DETAILS = "failure_details"
         const val KEY_ADDED_COUNT = "added_count"
+        const val KEY_QUEUED_COUNT = "queued_count"
         const val KEY_SKIPPED_COUNT = "skipped_count"
         const val KEY_FAILED_SOURCES = "failed_sources"
         const val KEY_REQUESTED_COUNT = "requested_count"
@@ -984,8 +1033,19 @@ class BulkImportWorker(
         private const val BULK_NOTIF_BASE_ID = 42000
         private const val POLITE_SOURCE_DELAY_MS = 900L
         private const val REDDIT_PAGE_DELAY_MS = 1_200L
-        private const val LISTING_429_PAUSE_MS = 5_000L
+        private const val LISTING_429_PAUSE_MS = 2_500L
         private const val MAX_REDDIT_PAGES = 8
+
+        internal fun formatProgressText(
+            sourceLabel: String,
+            currentIndex: Int,
+            totalSources: Int,
+            queuedCount: Int
+        ): String = if (queuedCount > 0) {
+            "Loading $sourceLabel ($currentIndex/$totalSources) · $queuedCount queued"
+        } else {
+            "Loading $sourceLabel ($currentIndex/$totalSources)..."
+        }
 
         fun enqueuePreset(context: Context, presetId: Long): java.util.UUID {
             val request = OneTimeWorkRequestBuilder<BulkImportWorker>()

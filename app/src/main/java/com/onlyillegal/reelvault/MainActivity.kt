@@ -100,6 +100,8 @@ import com.onlyillegal.reelvault.ui.screens.circularVirtualPageCount
 import com.onlyillegal.reelvault.ui.theme.ReelVaultTheme
 import com.onlyillegal.reelvault.ui.theme.VaultColors
 import com.onlyillegal.reelvault.ui.theme.VaultMotion
+import androidx.work.WorkManager
+import com.onlyillegal.reelvault.worker.BulkImportWorker
 import com.onlyillegal.reelvault.worker.DownloadWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -904,7 +906,12 @@ class MainActivity : FragmentActivity() {
                                                 showToast("Source removed")
                                             }
                                         },
-                                        onShowMessage = ::showToast
+                                        onShowMessage = ::showToast,
+                                        onCancelImport = {
+                                            WorkManager.getInstance(this@MainActivity)
+                                                .cancelAllWorkByTag(BulkImportWorker.TAG_BULK_IMPORT)
+                                            showToast("Bulk import cancelled")
+                                        }
                                     )
                                 } else {
                                     AddScreen(

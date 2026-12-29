@@ -46,6 +46,11 @@ object RedditWebViewFetcher {
     private const val PAGE_DELAY_MS = 1_200L
     private const val RATE_LIMIT_429_RETRY_DELAY_MS = 4_000L
     private const val MAX_429_HITS_PER_SOURCE = 2
+    private val REDDIT_COOKIE_ORIGINS = listOf(
+        "https://${RedditFallbackHelpers.OLD_REDDIT_HOST}",
+        "https://www.reddit.com",
+        "https://reddit.com"
+    )
 
     data class DirectMediaHint(
         val directMediaUrl: String? = null,
@@ -87,6 +92,7 @@ object RedditWebViewFetcher {
         val cap = itemCount.coerceIn(BulkImportHelpers.MIN_ITEM_COUNT, BulkImportHelpers.MAX_ITEM_COUNT)
         val sourceDeadlineMs = SystemClock.elapsedRealtime() + SOURCE_TIMEOUT_MS
         var webView: WebView? = null
+        var cookieBackup: Map<String, List<Pair<String, String>>>? = null
         val activeToken = AtomicInteger(0)
         val lastMainFrameHttpCode = AtomicInteger(0)
         val rssMode = AtomicBoolean(false)
@@ -225,7 +231,12 @@ object RedditWebViewFetcher {
                 }
             }
 
-            suspend fun loadSinglePage(targetUrl: String, isRss: Boolean, timeoutMs: Long): PageOutcome? {
+            suspend fun loadSinglePage(
+                targetUrl: String,
+                isRss: Boolean,
+                timeoutMs: Long,
+                noCache: Boolean = false
+            ): PageOutcome? {
                 if (timeoutMs <= 500L) return null
                 val token = activeToken.incrementAndGet()
                 lastMainFrameHttpCode.set(0)
@@ -254,7 +265,11 @@ object RedditWebViewFetcher {
 
                             activePageCallback.set(::finishOnce)
                             try {
-                                wv.loadUrl(targetUrl)
+                                if (noCache) {
+                                    wv.loadUrl(targetUrl, mapOf("Cache-Control" to "no-cache"))
+                                } else {
+                                    wv.loadUrl(targetUrl)
+                                }
                             } catch (_: Throwable) {
                                 finishOnce(PageOutcome.Err("error"))
                             }
@@ -266,6 +281,10 @@ object RedditWebViewFetcher {
                     activePageCallback.set(null)
                     withContext(NonCancellable + Dispatchers.Main.immediate) {
                         runCatching { wv.stopLoading() }
+                    }
+                    val httpCode = lastMainFrameHttpCode.get()
+                    if (httpCode in 400..599) {
+                        return PageOutcome.Err("HTTP $httpCode")
                     }
                 }
                 return outcome
@@ -281,6 +300,7 @@ object RedditWebViewFetcher {
             var lastError: String? = null
             var http429Hits = 0
             var used429Retry = false
+            var used403CleanCookieRetry = false
 
             for (pageIndex in 0 until MAX_PAGES) {
                 val remainingBeforePage = remainingBudgetMs()
@@ -297,6 +317,34 @@ object RedditWebViewFetcher {
                     isRss = false,
                     timeoutMs = minOf(PER_PAGE_TIMEOUT_MS, remainingBeforePage)
                 )
+
+                // If saved reddit.com cookies cause HTTP 403, retry once with only over18=1; Path=/
+                // without touching SecureCookieStore or logging any cookie values.
+                if (pageOutcome is PageOutcome.Err && pageOutcome.reason == "HTTP 403" && !used403CleanCookieRetry) {
+                    val remainingFor403 = remainingBudgetMs()
+                    val hasSaved = withContext(Dispatchers.Main.immediate) {
+                        hasSavedRedditCookies(CookieManager.getInstance(), savedCookiesText)
+                    }
+                    if (hasSaved && remainingFor403 > 2_000L) {
+                        used403CleanCookieRetry = true
+                        withContext(Dispatchers.Main.immediate) {
+                            val cm = CookieManager.getInstance()
+                            if (cookieBackup == null) {
+                                cookieBackup = snapshotRedditCookies(cm)
+                            }
+                            clearRedditCookiesToOver18Only(cm, savedCookiesText)
+                        }
+                        val remainingAfterClear = remainingBudgetMs()
+                        if (remainingAfterClear > 1_000L) {
+                            pageOutcome = loadSinglePage(
+                                targetUrl = pageUrl,
+                                isRss = false,
+                                timeoutMs = minOf(PER_PAGE_TIMEOUT_MS, remainingAfterClear),
+                                noCache = true
+                            )
+                        }
+                    }
+                }
 
                 if (pageOutcome is PageOutcome.Err && pageOutcome.reason == "HTTP 429") {
                     http429Hits++
@@ -429,6 +477,10 @@ object RedditWebViewFetcher {
             activeToken.incrementAndGet()
             activePageCallback.set(null)
             withContext(NonCancellable + Dispatchers.Main.immediate) {
+                cookieBackup?.let { backup ->
+                    runCatching { restoreRedditCookies(CookieManager.getInstance(), backup) }
+                    cookieBackup = null
+                }
                 runCatching {
                     webView?.apply {
                         stopLoading()
@@ -440,6 +492,117 @@ object RedditWebViewFetcher {
                 }
                 webView = null
             }
+        }
+    }
+
+    private fun hasSavedRedditCookies(
+        cookieManager: CookieManager,
+        savedCookiesText: String?
+    ): Boolean {
+        if (!savedCookiesText.isNullOrBlank()) {
+            val hasOld = RedditFallbackHelpers.parseNetscapeCookiesForHost(
+                savedCookiesText,
+                RedditFallbackHelpers.OLD_REDDIT_HOST
+            ).any { (name, _) -> !name.equals("over18", ignoreCase = true) }
+            val hasWww = RedditFallbackHelpers.parseNetscapeCookiesForHost(
+                savedCookiesText,
+                "www.reddit.com"
+            ).any { (name, _) -> !name.equals("over18", ignoreCase = true) }
+            if (hasOld || hasWww) return true
+        }
+        return runCatching {
+            REDDIT_COOKIE_ORIGINS.any { origin ->
+                cookieManager.getCookie(origin).orEmpty()
+                    .split(';')
+                    .map { it.trim() }
+                    .filter { it.contains('=') }
+                    .any { pair ->
+                        val name = pair.substringBefore('=').trim()
+                        name.isNotEmpty() && !name.equals("over18", ignoreCase = true)
+                    }
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun snapshotRedditCookies(cookieManager: CookieManager): Map<String, List<Pair<String, String>>> {
+        val out = LinkedHashMap<String, List<Pair<String, String>>>()
+        runCatching {
+            for (origin in REDDIT_COOKIE_ORIGINS) {
+                val pairs = cookieManager.getCookie(origin).orEmpty()
+                    .split(';')
+                    .map { it.trim() }
+                    .filter { it.contains('=') }
+                    .map { entry ->
+                        val name = entry.substringBefore('=').trim()
+                        val value = entry.substringAfter('=')
+                        name to value
+                    }
+                    .filter { (name, _) -> name.isNotEmpty() }
+                if (pairs.isNotEmpty()) {
+                    out[origin] = pairs
+                }
+            }
+        }
+        return out
+    }
+
+    private fun clearRedditCookiesToOver18Only(
+        cookieManager: CookieManager,
+        savedCookiesText: String?
+    ) {
+        runCatching {
+            val names = LinkedHashSet<String>()
+            for (origin in REDDIT_COOKIE_ORIGINS) {
+                cookieManager.getCookie(origin).orEmpty()
+                    .split(';')
+                    .map { it.trim() }
+                    .filter { it.contains('=') }
+                    .forEach { entry ->
+                        val name = entry.substringBefore('=').trim()
+                        if (name.isNotEmpty() && !name.equals("over18", ignoreCase = true)) {
+                            names.add(name)
+                        }
+                    }
+            }
+            if (!savedCookiesText.isNullOrBlank()) {
+                listOf(RedditFallbackHelpers.OLD_REDDIT_HOST, "www.reddit.com").forEach { host ->
+                    RedditFallbackHelpers.parseNetscapeCookiesForHost(savedCookiesText, host)
+                        .forEach { (name, _) ->
+                            if (name.isNotEmpty() && !name.equals("over18", ignoreCase = true)) {
+                                names.add(name)
+                            }
+                        }
+                }
+            }
+            val expireSuffixes = listOf(
+                "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+                "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Secure",
+                "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.reddit.com; Path=/",
+                "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.reddit.com; Path=/; Secure"
+            )
+            for (name in names) {
+                for (origin in REDDIT_COOKIE_ORIGINS) {
+                    for (suffix in expireSuffixes) {
+                        cookieManager.setCookie(origin, "$name=; $suffix")
+                    }
+                }
+            }
+            cookieManager.setCookie("https://${RedditFallbackHelpers.OLD_REDDIT_HOST}", "over18=1; Path=/")
+            cookieManager.flush()
+        }
+    }
+
+    private fun restoreRedditCookies(
+        cookieManager: CookieManager,
+        backup: Map<String, List<Pair<String, String>>>
+    ) {
+        runCatching {
+            for ((origin, pairs) in backup) {
+                for ((name, value) in pairs) {
+                    cookieManager.setCookie(origin, "$name=$value; Domain=.reddit.com; Path=/; Secure")
+                }
+            }
+            cookieManager.flush()
         }
     }
 

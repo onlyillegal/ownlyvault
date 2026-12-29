@@ -418,15 +418,21 @@ class BulkImportWorker(
             return@runCatching SourceFetchResult(rssLinks, skippedDuplicates = 0)
         }
 
-        val okHttpReason = lastJsonError?.takeIf { it.isNotBlank() }
-            ?: sanitizeErrorReason(rssOutcome.exceptionOrNull())
+        val rssReason = rssOutcome.exceptionOrNull()?.let(::sanitizeErrorReason)
+        val okHttpReason = BulkImportHelpers.pickRedditListingError(
+            errors = listOfNotNull(lastJsonError, rssReason),
+            fallback = "Reddit listing unavailable"
+        )
 
         // Step (e): Headless old.reddit.com WebView fallback on HTTP 403 / 429 / HTML block (paginates up to 8 pages)
-        val oldRedditHtmlUrl = BulkImportHelpers.buildOldRedditHtmlListingUrl(source.handleOrUrl, sort)
-        if (oldRedditHtmlUrl != null &&
-            (BulkImportHelpers.shouldTriggerRedditWebViewFallback(okHttpReason) ||
-                BulkImportHelpers.shouldTriggerRedditWebViewFallback(rssOutcome.exceptionOrNull()?.message))
-        ) {
+        val shouldTryWebView = BulkImportHelpers.shouldTriggerRedditWebViewFallback(okHttpReason) ||
+            BulkImportHelpers.shouldTriggerRedditWebViewFallback(lastJsonError) ||
+            BulkImportHelpers.shouldTriggerRedditWebViewFallback(rssReason)
+        if (shouldTryWebView) {
+            val oldRedditHtmlUrl = BulkImportHelpers.buildOldRedditHtmlListingUrl(source.handleOrUrl, sort)
+                ?: throw IllegalStateException(
+                    BulkImportHelpers.formatRedditWebViewCombinedError(okHttpReason, "invalid subreddit")
+                )
             if (RedditFallbackHelpers.isHttp429Error(okHttpReason)) {
                 delay(LISTING_429_PAUSE_MS)
             }
@@ -437,15 +443,21 @@ class BulkImportWorker(
                 videosOnly = source.redditVideosOnly,
                 host = RedditFallbackHelpers.OLD_REDDIT_HOST
             )
-            val wvResult = RedditWebViewFetcher.fetchSubredditPermalinks(
-                context = applicationContext,
-                listingUrl = oldRedditHtmlUrl,
-                savedCookiesText = savedCookiesText,
-                itemCount = targetCount,
-                videosOnly = source.redditVideosOnly,
-                existingDedupKeys = existingDedupKeys,
-                rssFallbackUrl = rssFallbackUrl
-            )
+            val wvResult = try {
+                RedditWebViewFetcher.fetchSubredditPermalinks(
+                    context = applicationContext,
+                    listingUrl = oldRedditHtmlUrl,
+                    savedCookiesText = savedCookiesText,
+                    itemCount = targetCount,
+                    videosOnly = source.redditVideosOnly,
+                    existingDedupKeys = existingDedupKeys,
+                    rssFallbackUrl = rssFallbackUrl
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                RedditWebViewFetcher.ListingResult(emptyList(), sanitizeErrorReason(t))
+            }
             if (wvResult.permalinks.isNotEmpty() || wvResult.skippedDuplicates > 0) {
                 return@runCatching SourceFetchResult(
                     urls = wvResult.permalinks,
@@ -453,7 +465,7 @@ class BulkImportWorker(
                     mediaHints = wvResult.mediaHints
                 )
             }
-            val wvErr = wvResult.error ?: "0 posts"
+            val wvErr = wvResult.error?.takeIf { it.isNotBlank() } ?: "0 posts"
             throw IllegalStateException(
                 BulkImportHelpers.formatRedditWebViewCombinedError(okHttpReason, wvErr)
             )
@@ -492,7 +504,7 @@ class BulkImportWorker(
             if (outcome is FetchOutcome.Ok) return outcome
             if (outcome is FetchOutcome.Err) errors.add(outcome.reason)
         }
-        return FetchOutcome.Err(errors.firstOrNull() ?: "JSON unavailable")
+        return FetchOutcome.Err(BulkImportHelpers.pickRedditListingError(errors, "JSON unavailable"))
     }
 
     private fun requestRedditRssPermalinks(
@@ -533,7 +545,9 @@ class BulkImportWorker(
                 }
             }
         }
-        return kotlin.Result.failure(IllegalStateException(errors.firstOrNull() ?: "RSS unavailable"))
+        return kotlin.Result.failure(
+            IllegalStateException(BulkImportHelpers.pickRedditListingError(errors, "RSS unavailable"))
+        )
     }
 
     private fun executeRedditGetWithCookieFallback(

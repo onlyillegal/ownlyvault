@@ -115,14 +115,29 @@ object BulkImportHelpers {
     fun shouldTriggerRedditWebViewFallback(errorReason: String?): Boolean {
         if (errorReason.isNullOrBlank()) return false
         val lower = errorReason.lowercase()
-        return lower.contains("403") || lower.contains("429") || lower.contains("html block")
+        return lower.contains("403") ||
+            lower.contains("forbidden") ||
+            lower.contains("429") ||
+            lower.contains("too many requests") ||
+            lower.contains("rate limit") ||
+            lower.contains("html block")
+    }
+
+    /**
+     * Picks the most actionable OkHttp listing error, preferring any 403/429/HTML-block
+     * error over secondary parse errors so WebView fallback is never skipped.
+     */
+    fun pickRedditListingError(errors: List<String>, fallback: String): String {
+        val cleaned = errors.map { it.trim() }.filter { it.isNotEmpty() }
+        return cleaned.firstOrNull { shouldTriggerRedditWebViewFallback(it) }
+            ?: cleaned.firstOrNull()
+            ?: fallback
     }
 
     fun formatRedditWebViewCombinedError(okHttpError: String?, webViewError: String): String {
         val cleanOkHttp = okHttpError.orEmpty()
             .trim()
-            .removePrefix("HTTP ")
-            .removePrefix("http ")
+            .replaceFirst(Regex("""^HTTP\s+""", RegexOption.IGNORE_CASE), "")
             .ifBlank { "error" }
         val cleanWv = webViewError.trim().ifBlank { "error" }
         return "OkHttp $cleanOkHttp, WebView $cleanWv"

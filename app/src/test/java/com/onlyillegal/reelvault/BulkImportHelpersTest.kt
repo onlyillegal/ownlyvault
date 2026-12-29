@@ -302,12 +302,31 @@ class BulkImportHelpersTest {
             BulkImportHelpers.buildOldRedditHtmlListingUrl("r/aww", RedditSort.TOP_MONTH)
         )
         assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("HTTP 403"))
+        assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("Forbidden"))
         assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("HTTP 429"))
+        assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("Too Many Requests"))
+        assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("Rate limit exceeded"))
         assertTrue(BulkImportHelpers.shouldTriggerRedditWebViewFallback("HTML block"))
         assertTrue(!BulkImportHelpers.shouldTriggerRedditWebViewFallback("JSON parse error"))
         assertEquals(
+            "HTTP 403",
+            BulkImportHelpers.pickRedditListingError(listOf("JSON parse error", "HTTP 403"), "fallback")
+        )
+        assertEquals(
+            "HTTP 429",
+            BulkImportHelpers.pickRedditListingError(listOf("RSS parse error", "HTTP 429"), "fallback")
+        )
+        assertEquals(
+            "JSON parse error",
+            BulkImportHelpers.pickRedditListingError(listOf("JSON parse error", "RSS parse error"), "fallback")
+        )
+        assertEquals(
             "OkHttp 403, WebView timeout",
             BulkImportHelpers.formatRedditWebViewCombinedError("HTTP 403", "timeout")
+        )
+        assertEquals(
+            "OkHttp 403, WebView HTTP 403",
+            BulkImportHelpers.formatRedditWebViewCombinedError("http  403", "HTTP 403")
         )
         assertEquals(
             "OkHttp 429, WebView 0 posts",

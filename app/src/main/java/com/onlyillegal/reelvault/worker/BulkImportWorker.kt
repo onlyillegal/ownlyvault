@@ -268,12 +268,16 @@ class BulkImportWorker(
                         KEY_SKIPPED_COUNT to skippedCount,
                         KEY_FAILED_SOURCES to failedSources,
                         KEY_REQUESTED_COUNT to totalRequestedCount,
-                        KEY_SOURCE_BREAKDOWN to BulkImportHelpers.formatSourceBreakdown(sourceCounts).take(600)
+                        KEY_SOURCE_BREAKDOWN to BulkImportHelpers.formatSourceBreakdown(
+                            BulkImportHelpers.filterSourceCountsForBreakdown(sourceCounts, failureDetails)
+                        ).take(600)
                     )
                 )
             }
 
-            val breakdownText = BulkImportHelpers.formatSourceBreakdown(sourceCounts).take(600)
+            val breakdownText = BulkImportHelpers.formatSourceBreakdown(
+                BulkImportHelpers.filterSourceCountsForBreakdown(sourceCounts, failureDetails)
+            ).take(600)
             val summary = BulkImportHelpers.buildSummaryMessage(
                 addedCount = addedCount,
                 skippedCount = skippedCount,

@@ -530,6 +530,35 @@ object BulkImportHelpers {
         return false
     }
 
+    private fun normalizeSourceLabelKey(raw: String): String {
+        val trimmed = raw.trim().lowercase()
+        return when {
+            trimmed.startsWith("/r/") -> trimmed.removePrefix("/r/").trim('/')
+            trimmed.startsWith("r/") -> trimmed.removePrefix("r/").trim('/')
+            else -> trimmed
+        }
+    }
+
+    /**
+     * Removes zero-count entries whose normalized source label already appears in [failureDetails]
+     * (case-insensitive, ignoring optional leading `r/` or `/r/` and trailing slashes).
+     */
+    fun filterSourceCountsForBreakdown(
+        sourceCounts: List<Pair<String, Int>>,
+        failureDetails: List<String>
+    ): List<Pair<String, Int>> {
+        val failedLabels = failureDetails
+            .map { it.substringBefore(':').trim() }
+            .filter { it.isNotEmpty() }
+            .map(::normalizeSourceLabelKey)
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (failedLabels.isEmpty()) return sourceCounts
+        return sourceCounts.filterNot { (label, count) ->
+            count == 0 && normalizeSourceLabelKey(label) in failedLabels
+        }
+    }
+
     fun formatSourceBreakdown(sourceCounts: List<Pair<String, Int>>): String =
         sourceCounts
             .filter { it.first.isNotBlank() }
@@ -559,15 +588,7 @@ object BulkImportHelpers {
             failedSources > 0 -> "$failedSources source${if (failedSources == 1) "" else "s"} failed"
             else -> ""
         }
-        val failedLabels = cleanDetails
-            .map { it.substringBefore(':').trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-        val breakdownCounts = if (failedLabels.isEmpty()) {
-            sourceCounts
-        } else {
-            sourceCounts.filterNot { (label, count) -> count == 0 && label.trim() in failedLabels }
-        }
+        val breakdownCounts = filterSourceCountsForBreakdown(sourceCounts, cleanDetails)
         val breakdown = formatSourceBreakdown(breakdownCounts)
         val isShortfall = requestedCount > 0 && addedCount < requestedCount &&
             (breakdown.isNotEmpty() || (failedSources > 0 && failureText.isNotEmpty()))

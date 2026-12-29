@@ -230,6 +230,42 @@ class BulkImportHelpersTest {
                 sourceCounts = listOf("r/sub1" to 10, "r/sub2" to 2, "r/sub3" to 2, "r/sub4" to 0)
             )
         )
+        // Exact build-47 failure string: must never duplicate "(r/<sub>: 0)"
+        val build47Failure = BulkImportHelpers.buildSummaryMessage(
+            addedCount = 0,
+            skippedCount = 0,
+            targetCategory = VaultCategory.NSFW,
+            failedSources = 1,
+            failureDetails = listOf("r/<sub>: OkHttp 403, WebView HTTP 429"),
+            requestedCount = 10,
+            sourceCounts = listOf("r/<sub>" to 0)
+        )
+        assertEquals(
+            "Could not load items for Private (r/<sub>: OkHttp 403, WebView HTTP 429)",
+            build47Failure
+        )
+        assertTrue(!build47Failure.contains("r/<sub>: 0"))
+
+        // Case-insensitive and normalized subreddit label matching against failureDetails
+        assertEquals(
+            listOf("r/ok" to 3, "r/empty" to 0),
+            BulkImportHelpers.filterSourceCountsForBreakdown(
+                sourceCounts = listOf("r/ok" to 3, "r/Sub" to 0, "/r/other/" to 0, "r/empty" to 0),
+                failureDetails = listOf("r/sub: OkHttp 403, WebView HTTP 429", "other: timeout")
+            )
+        )
+        assertEquals(
+            "Queued 3/20 (r/ok: 3) · r/sub: OkHttp 403, WebView HTTP 429",
+            BulkImportHelpers.buildSummaryMessage(
+                addedCount = 3,
+                skippedCount = 0,
+                targetCategory = VaultCategory.NSFW,
+                failedSources = 1,
+                failureDetails = listOf("r/sub: OkHttp 403, WebView HTTP 429"),
+                requestedCount = 20,
+                sourceCounts = listOf("r/ok" to 3, "r/Sub" to 0)
+            )
+        )
     }
 
     @Test
